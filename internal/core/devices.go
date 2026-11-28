@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -39,12 +40,14 @@ type DeviceRegistry struct {
 	now          func() time.Time
 	attemptStart time.Time
 	attempts     int
+	trustedProxy netip.Addr
 }
 
 type deviceConnection struct {
-	cancel   context.CancelFunc
-	lastSeen time.Time
-	sample   *telemetry.Sample
+	cancel     context.CancelFunc
+	lastSeen   time.Time
+	sample     *telemetry.Sample
+	externalIP string
 }
 
 func NewDeviceRegistry(store *Store) *DeviceRegistry {
@@ -336,6 +339,7 @@ func (d *DeviceRegistry) snapshot(ctx context.Context) ([]deviceView, error) {
 			v.Status = "revoked"
 		} else if c := d.active[v.ID]; c != nil && !c.lastSeen.IsZero() && d.now().Sub(c.lastSeen) < offlineAfter {
 			v.Status = "online"
+			v.ExternalIPAvailable = c.externalIP != ""
 			if c.sample != nil {
 				v.Metrics = &c.sample.Metrics
 				v.InternalIPAvailable = c.sample.InternalIP != ""
@@ -510,7 +514,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(d.ctx)
-	entry := &deviceConnection{cancel: cancel}
+	entry := &deviceConnection{cancel: cancel, externalIP: proxyExternalIP(r, d.trustedProxy)}
 	d.active[id] = entry
 	d.connections.Add(1)
 	d.mu.Unlock()

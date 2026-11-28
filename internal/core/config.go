@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,9 +11,10 @@ import (
 
 // Config holds the local-only development listener settings.
 type Config struct {
-	Address string
-	DataDir string
-	Origin  string
+	Address        string
+	DataDir        string
+	Origin         string
+	TrustedProxyIP netip.Addr
 }
 
 // LoadConfig allows only loopback listeners unless explicitly overridden for
@@ -54,5 +56,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
 		return Config{}, fmt.Errorf("ALLMY_ORIGIN requires HTTPS outside loopback")
 	}
-	return Config{Address: address, DataDir: dir, Origin: origin}, nil
+	trusted, err := trustedProxyIP(strings.TrimSpace(getenv("ALLMY_TRUSTED_PROXY_IP")))
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{Address: address, DataDir: dir, Origin: origin, TrustedProxyIP: trusted}, nil
 }

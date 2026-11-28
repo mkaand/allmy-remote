@@ -61,8 +61,19 @@ func TestLiveIPDisclosure(t *testing.T) {
 		t.Fatal("authorized reveal missing")
 	}
 	req("POST", path, a.origin, `{"kind":"external"}`, true, 404)
+	entry.externalIP = "8.8.4.4"
+	list = req("GET", "/api/v1/devices", "", "", true, 200)
+	if strings.Contains(list, "8.8.4.4") || !strings.Contains(list, `"external_ip_available":true`) {
+		t.Fatal("external IP leaked or availability missing")
+	}
+	req("POST", path, a.origin, `{"kind":"external"}`, false, 401)
+	req("POST", path, "https://other.example.com", `{"kind":"external"}`, true, 403)
+	if !strings.Contains(req("POST", path, a.origin, `{"kind":"external"}`, true, 200), "8.8.4.4") {
+		t.Fatal("authorized external reveal missing")
+	}
 	entry.lastSeen = d.now().Add(-offlineAfter)
 	req("POST", path, a.origin, body, true, 404)
+	req("POST", path, a.origin, `{"kind":"external"}`, true, 404)
 	list = req("GET", "/api/v1/devices", "", "", true, 200)
 	if strings.Contains(list, "192.0.2.5") || strings.Contains(list, `"internal_ip_available":true`) {
 		t.Fatal("expired IP exposed")

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -342,7 +343,13 @@ func TestNativeAgentAgainstCore(t *testing.T) {
 	s, _ := testStore(t)
 	a := NewAuth(s, "https://example.com")
 	d := a.devices
-	server := httptest.NewTLSServer(Handler(func() bool { return true }, a))
+	d.trustedProxy = netip.MustParseAddr("127.0.0.1")
+	handler := Handler(func() bool { return true }, a)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate an isolated proxy overwriting the header, not a client-provided value.
+		r.Header.Set(proxyClientIPHeader, "8.8.4.4")
+		handler.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	defer d.Close()
 	grant, hash, err := newToken()
@@ -381,6 +388,9 @@ func TestNativeAgentAgainstCore(t *testing.T) {
 	views, err := d.snapshot(ctx)
 	if err != nil || len(views) != 1 || views[0].Platform != "windows" || views[0].Status != "online" || views[0].LastSeen == nil {
 		t.Fatal("native device not online")
+	}
+	if !views[0].ExternalIPAvailable {
+		t.Fatal("trusted proxy address missing from live connection")
 	}
 	firstSeen := *views[0].LastSeen
 	for {

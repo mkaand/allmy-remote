@@ -91,6 +91,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer store.Close()
 	auth := NewAuth(store, cfg.Origin)
+	auth.devices.trustedProxy = cfg.TrustedProxyIP
 	defer auth.devices.Close()
 	if err := auth.close(ctx); err != nil {
 		return fmt.Errorf("expire old sessions: %w", err)

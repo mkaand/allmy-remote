@@ -58,8 +58,12 @@ Verify the wide dashboard logo in both themes, transparent background and propor
 
 ## Live utilization acceptance
 
-Verify old agent remains online against the updated core and new agent connects to old core without telemetry. Verify CPU, RAM and system-drive usage against Windows Task Manager/drive properties after at least two heartbeat intervals. CPU is interval-averaged; RAM and disk use different accounting from some Windows UI views. Test zero and missing measurements, rejection of malformed payloads, disconnect/revoke and absence of IP values in list responses. Reveal Internal IP only with operator session, hide independently, Refresh and F5 reset masking. No external address is claimed until proxy trust is verified. Measure agent CPU and memory again. No database migration required.
+Verify old agent remains online against the updated core and new agent connects to old core without telemetry. Verify CPU, RAM and system-drive usage against Windows Task Manager/drive properties after at least two heartbeat intervals. CPU is interval-averaged; RAM and disk use different accounting from some Windows UI views. Test zero and missing measurements, rejection of malformed payloads, disconnect/revoke and absence of IP values in list responses. Reveal Internal IP only with operator session, hide independently, Refresh and F5 reset masking. No external address is claimed until proxy trust and explicit configuration are verified. Measure agent CPU and memory again. No database migration required.
 
 ## Compact dashboard acceptance
 
 Browser CI verifies a single-row three-card overview at 320, 390, 560 and 1280px, no horizontal overflow, and visible native telemetry progress bars with synthetic 0%, 32% and 100% samples in both themes. Offline cards must have no determinate progress values. Real iPhone Safari and desktop visual acceptance remain required. No protocol, database or agent changes in this increment.
+
+## Optional external IP acceptance
+
+With the default configuration the external IP remains unavailable. In the reviewed proxy deployment, prove the immediate peer and overwritten header, including rejection of spoofed client headers. Verify the observed external IP against the actual authorized agent connection's egress address; verify reveal/hide, copy, Refresh/F5 masking, no raw IP in the list, and offline/revocation removal. The existing agent is sufficient; no new agent download or database migration. Verify dashboard access controls separately from IP disclosure.

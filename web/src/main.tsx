@@ -73,6 +73,15 @@ function IPField({id, kind, available}: {id: string; kind: "internal" | "externa
   </div>;
 }
 
+function Metric({label, value, kind}: {label: string; value?: number; kind: "cpu" | "ram" | "disk"}) {
+  const known = typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  return <div className={"metric metric-" + kind}>
+    <dt>{label}</dt><dd>{known ? value + "%" : "—"}</dd>
+    {known ? <progress className="metric-bar" max={100} value={value} aria-label={label + " utilization"} />
+      : <span className="metric-bar metric-unavailable" aria-hidden="true" />}
+  </div>;
+}
+
 function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {device: Device; onRevoke: (id: string) => void; onDelete: (id: string) => void; onEdit: (id: string, name: string, icon: string) => Promise<boolean>; busy: boolean; revealEpoch: number}) {
   const [confirm, setConfirm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -93,9 +102,11 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {
     </div>
     <p className="last-seen">Last seen: {lastSeen}</p>
     {device.status !== "revoked" && <><dl className="metrics">
-      <div><dt>CPU</dt><dd>{device.metrics?.cpu_percent == null ? "—" : device.metrics.cpu_percent + "%"}</dd></div><div><dt>RAM</dt><dd>{device.metrics?.ram_percent == null ? "—" : device.metrics.ram_percent + "%"}</dd></div><div><dt>Disk</dt><dd>{device.metrics?.disk_percent == null ? "—" : device.metrics.disk_percent + "%"}</dd></div>
+      <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />
+      <Metric label="RAM" kind="ram" value={device.status === "online" ? device.metrics?.ram_percent : undefined} />
+      <Metric label="Disk" kind="disk" value={device.status === "online" ? device.metrics?.disk_percent : undefined} />
     </dl>
-    <p className="small">Live host utilization · System drive · Remote access not enabled</p>
+    <p className="small metric-note">Host utilization · System drive · Remote access pending</p>
     <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
     <div className="actions">
       <button disabled title="Planned">Desktop</button><button disabled title="Planned">Files</button>
@@ -259,9 +270,9 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
   const online = enrolled?.filter(d => d.status === "online").length;
   return <>
     <section className="summary" aria-label="Overview">
-      <article className="panel"><h2>Enrolled devices</h2><p className="value">{enrolled?.length ?? "—"}</p><p>Authorized registry</p></article>
-      <article className="panel"><h2>Online</h2><p className="value">{online ?? "—"}</p><p>Connected enrolled devices</p></article>
-      <article className="panel"><h2>Active sessions</h2><p className="value">—</p><p>Remote desktop pending</p></article>
+      <article className="panel summary-devices" aria-label="Enrolled devices"><h2>Devices</h2><p className="value">{enrolled?.length ?? "—"}</p></article>
+      <article className="panel summary-online" aria-label="Online devices"><h2>Online</h2><p className="value">{online ?? "—"}</p></article>
+      <article className="panel summary-sessions" aria-label="Active sessions (remote desktop pending)"><h2>Sessions</h2><p className="value">—</p></article>
     </section>
     <section className="panel enrollment" aria-labelledby="enroll-title">
       <div><h2 id="enroll-title">Enroll a device</h2><p>Generate a single-use grant for an authorized agent or mock client. Valid for five minutes.</p></div>

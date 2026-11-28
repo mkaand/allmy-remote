@@ -95,6 +95,15 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile overflow");
     assert.equal(await logo.isVisible(), true);
+    for (const width of [320, 390, 560, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      const boxes = await page.locator(".summary .panel").evaluateAll(cards =>
+        cards.map(c => ({top: c.getBoundingClientRect().top, height: c.getBoundingClientRect().height})));
+      assert.equal(boxes.length, 3);
+      assert.ok(boxes.every(b => Math.abs(b.top - boxes[0].top) < 1 && b.height <= 110), "overview must be a compact single row");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "overview overflow");
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByLabel("Device name", { exact: true }).fill("Mock acceptance device");
     await page.getByRole("button", { name: "Generate grant" }).click();
     const grantInput = page.getByLabel("Enrollment grant", { exact: true });
@@ -111,6 +120,38 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     let card = page.getByRole("article", { name: "Mock acceptance device" });
     await card.waitFor();
     await card.getByText("offline", { exact: true }).waitFor();
+    assert.equal(await card.locator("progress").count(), 0);
+    assert.equal(await card.locator(".metric-unavailable").count(), 3);
+    // Presentation-only synthetic sample; backend telemetry is tested separately in Go.
+    await page.route("**/api/v1/devices", async route => {
+      const response = await route.fetch();
+      const devices = await response.json();
+      await route.fulfill({response, json: devices.map(d => ({...d, status: "online",
+        metrics: {cpu_percent: 0, ram_percent: 32, disk_percent: 100}}))});
+    });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await card.getByText("online", { exact: true }).waitFor();
+    for (const [label, value] of [["CPU", "0"], ["RAM", "32"], ["Disk", "100"]]) {
+      const bar = card.getByRole("progressbar", {name: label + " utilization"});
+      await bar.waitFor();
+      assert.equal(await bar.getAttribute("value"), value);
+      assert.equal(await bar.getAttribute("max"), "100");
+    }
+    for (const theme of ["light", "dark"]) {
+      await page.emulateMedia({colorScheme: theme});
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      for (const width of [320, 390, 1280]) {
+        await page.setViewportSize({width, height: 844});
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "telemetry overflow");
+        assert.ok(await card.locator("progress").evaluateAll(bars => bars.every(b => b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0)));
+      }
+    }
+    await page.unroute("**/api/v1/devices");
+    await page.setViewportSize({width: 390, height: 844});
+    await page.emulateMedia({colorScheme: "light"});
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await card.getByText("offline", { exact: true }).waitFor();
+    assert.equal(await card.locator("progress").count(), 0);
     assert.equal(await card.getByRole("button", { name: "Desktop" }).isDisabled(), true);
     await card.getByRole("button", { name: "Edit device" }).click();
     await card.getByLabel("Device name", { exact: true }).fill("Renamed acceptance device");

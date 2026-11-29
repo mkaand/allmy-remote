@@ -178,7 +178,7 @@ func (u *nativeUI) build() error {
 	p.dark = u.control("BUTTON", "Dark", button, 368, 507, 106, 36, idDark)
 	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 557, 220, 36, idUnpair)
 	u.exit = u.control("BUTTON", "Exit", button, 254, 557, 220, 36, idExit)
-	p.footer = u.control("STATIC", "Development preview | Presence only", 1, 22, 605, 452, 24, 0)
+	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 605, 452, 24, 0)
 	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
@@ -193,13 +193,16 @@ func (u *nativeUI) build() error {
 func (u *nativeUI) notify(action uintptr, text string) bool {
 	d := trayData{Window: u.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: u.icon}
 	d.Size = uint32(unsafe.Sizeof(d))
-	v, _ := windows.UTF16FromString("AllMy Remote - " + text)
+	v, _ := windows.UTF16FromString("AllMy Remote " + versionLabel() + " - " + text)
 	copy(d.Tip[:127], v)
 	r, _, _ := shell32.NewProc("Shell_NotifyIconW").Call(action, uintptr(unsafe.Pointer(&d)))
 	return r != 0
 }
 
 func (u *nativeUI) report(text string) {
+	if text == "Connected; heartbeat only." {
+		text = "Connected; presence active."
+	}
 	u.appearance.statusText = text
 	setText(u.status, text)
 	u.repaint()

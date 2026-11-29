@@ -131,8 +131,12 @@ func load(path string) (agent.State, error) {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(versionLabel())
+		return nil
+	}
 	if len(os.Args) < 2 {
-		return errors.New("usage: allmy-agent pair --server https://remote.example.com | run | unpair")
+		return errors.New("usage: allmy-agent pair --server https://remote.example.com | run | unpair | --version")
 	}
 	var origin string
 	switch os.Args[1] {
@@ -186,7 +190,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("AllMy Remote agent: presence only. Ctrl+C stops the connection.")
+		fmt.Println("AllMy Remote agent " + versionLabel() + ": presence only. Ctrl+C stops the connection.")
 		return agent.RunWithTelemetry(ctx, s, http.DefaultClient, func(message string) { fmt.Println(message) }, windowsCollector())
 	case "unpair":
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

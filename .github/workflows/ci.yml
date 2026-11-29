@@ -103,9 +103,14 @@ jobs:
           go test -mod=readonly ./internal/agent ./cmd/agent
       - name: Agent build
         run: |
-          go build -mod=readonly -trimpath -ldflags="-s -w" -o allmy-agent.exe ./cmd/agent
+          $version = "0.2.0-preview.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent.exe ./cmd/agent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -mod=readonly -trimpath -ldflags="-s -w -H=windowsgui -X main.guiBuild=1" -o allmy-remote.exe ./cmd/agent
+          go build -mod=readonly -trimpath -ldflags="-s -w -H=windowsgui -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote.exe ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\allmy-agent.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "v$version") { throw "Agent version mismatch" }
+          Write-Host "Agent version: $actual"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: allmy-agent-windows-x64-preview

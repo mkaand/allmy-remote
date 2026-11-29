@@ -19,7 +19,7 @@ type palette struct {
 type appearanceUI struct {
 	title, subtitle, device, origin, serverLabel, grantLabel       uintptr
 	preferences, trayToggle, themeLabel, light, auto, dark, footer uintptr
-	bodyFont, headingFont, smallFont, titleFont                    uintptr
+	bodyFont, headingFont, smallFont, titleFont, buttonFont        uintptr
 	bgBrush, cardBrush                                             uintptr
 	mode, statusText                                               string
 	minimize                                                       bool
@@ -104,10 +104,9 @@ func themeColors(dark bool) palette {
 }
 
 func makeFont(dpi, size, weight int) uintptr {
-	f, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(-size*dpi/96), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(wide("Segoe UI Variable"))))
-	if f == 0 {
-		f, _, _ = gdi32.NewProc("CreateFontW").Call(uintptr(-size*dpi/96), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(wide("Segoe UI"))))
-	}
+	// Use the standard Windows UI face with ClearType and consistent
+	// character height. GDI may silently substitute unavailable font names.
+	f, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(-size*dpi/96), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(wide("Segoe UI"))))
 	return f
 }
 
@@ -120,10 +119,11 @@ func deleteGDI(h uintptr) {
 func (u *nativeUI) initAppearance() {
 	p := &u.appearance
 	p.mode, p.minimize = readPreferences()
-	p.bodyFont = makeFont(u.dpi, 16, 400)
-	p.headingFont = makeFont(u.dpi, 19, 600)
-	p.smallFont = makeFont(u.dpi, 14, 400)
+	p.bodyFont = makeFont(u.dpi, 15, 400)
+	p.headingFont = makeFont(u.dpi, 18, 600)
+	p.smallFont = makeFont(u.dpi, 13, 400)
 	p.titleFont = makeFont(u.dpi, 26, 600)
+	p.buttonFont = makeFont(u.dpi, 15, 600)
 	for _, h := range []uintptr{p.subtitle, p.serverLabel, p.grantLabel, p.origin, u.server, u.grant, u.status, p.themeLabel} {
 		if p.bodyFont != 0 {
 			user32.NewProc("SendMessageW").Call(h, 0x0030, p.bodyFont, 1)
@@ -148,7 +148,7 @@ func (u *nativeUI) initAppearance() {
 
 func (u *nativeUI) releaseAppearance() {
 	p := &u.appearance
-	for _, h := range []uintptr{p.bgBrush, p.cardBrush, p.bodyFont, p.headingFont, p.smallFont, p.titleFont} {
+	for _, h := range []uintptr{p.bgBrush, p.cardBrush, p.bodyFont, p.headingFont, p.smallFont, p.titleFont, p.buttonFont} {
 		deleteGDI(h)
 	}
 }
@@ -326,7 +326,7 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		s := func(n int) int32 { return int32(n * u.dpi / 96) }
 		name := uiRect{r.Left + s(14), r.Top + s(7), r.Right - s(66), r.Top + s(29)}
 		sub := uiRect{name.Left, r.Top + s(28), name.Right, r.Bottom - s(3)}
-		drawLabel(d.DC, p.bodyFont, label, name, fg, 0x24)
+		drawLabel(d.DC, p.buttonFont, label, name, fg, 0x24)
 		drawLabel(d.DC, p.smallFont, detail, sub, c.muted, 0x24)
 		track := uiRect{r.Right - s(58), r.Top + s(12), r.Right - s(14), r.Top + s(36)}
 		color := c.disabled
@@ -335,7 +335,7 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		}
 		switchRaster(int(track.Right-track.Left), int(track.Bottom-track.Top), fill, color, on).draw(d.DC, track.Left, track.Top)
 	} else {
-		drawLabel(d.DC, p.bodyFont, label, r, fg, 0x25)
+		drawLabel(d.DC, p.buttonFont, label, r, fg, 0x25)
 	}
 	if d.State&0x10 != 0 {
 		r.Left += 3

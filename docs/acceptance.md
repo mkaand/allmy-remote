@@ -71,3 +71,7 @@ With the default configuration the external IP remains unavailable. In the revie
 ## Automatic recovery acceptance
 
 Confirm the persistent deployment has Docker enabled at boot and effective `unless-stopped` policy. On the authorized Windows agent, keep the same saved enrollment, test a controlled server interruption/recovery and a separately approved real reboot; no manual Connect or Pair should be necessary. CI simulates repeated transient and access-denied responses including redirects before recovery, validates bounded jitter intervals and cancellation, and verifies revoked credentials never reconnect. Test Disconnect and Exit during backoff, and Windows startup independently. The isolated preview retains its explicit restart policy. Do not weaken TLS, Access or credential checks for recovery.
+
+## Versioned native agent polish
+
+Verify the GUI footer and tray tooltip identify the installed preview build; the console `--version` must match the same CI artifact and work without enrollment access. Each CI run/attempt must have a distinct build version. Inspect Segoe UI typography, buttons, logo and switch rendering in light/dark/auto at normal and high DPI. Logo raster allocation regression and existing edge/aspect tests run in Windows CI. Remeasure five-minute total working set, private working set, private bytes and CPU after replacing the EXE; the total working-set target remains below 50 MiB. Preserve startup, pairing and reconnect behavior. No server deployment required.

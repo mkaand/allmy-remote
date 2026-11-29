@@ -60,3 +60,15 @@ func TestAntialiasedSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestLogoRasterAllocationBudget(t *testing.T) {
+	allocs := testing.AllocsPerRun(2, func() {
+		out := logoRaster(lightLogo, 380, rgb(241, 245, 249))
+		if len(out.pixels) == 0 {
+			t.Fatal("missing logo")
+		}
+	})
+	if allocs > 5000 {
+		t.Fatalf("logo raster allocates too many objects: %.0f", allocs)
+	}
+}

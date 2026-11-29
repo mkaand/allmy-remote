@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"image"
+	"image/draw"
 	"image/png"
 	"math"
 	"runtime"
@@ -56,7 +57,7 @@ func pixel(r, g, b float64) uint32 {
 
 // sampleLogo composites premultiplied PNG channels onto the theme background.
 // Bilinear interpolation avoids nearest-neighbor enlargement artifacts.
-func sampleLogo(src image.Image, x, y float64, bg uint32) (float64, float64, float64) {
+func sampleLogo(src *image.RGBA64, x, y float64, bg uint32) (float64, float64, float64) {
 	bounds := src.Bounds()
 	x = math.Max(0, math.Min(float64(bounds.Dx()-1), x))
 	y = math.Max(0, math.Min(float64(bounds.Dy()-1), y))
@@ -69,7 +70,7 @@ func sampleLogo(src image.Image, x, y float64, bg uint32) (float64, float64, flo
 		x, y int
 		w    float64
 	}{{x0, y0, (1 - fx) * (1 - fy)}, {x1, y0, fx * (1 - fy)}, {x0, y1, (1 - fx) * fy}, {x1, y1, fx * fy}} {
-		cr, cg, cb, ca := src.At(bounds.Min.X+p.x, bounds.Min.Y+p.y).RGBA()
+		cr, cg, cb, ca := src.RGBA64At(bounds.Min.X+p.x, bounds.Min.Y+p.y).RGBA()
 		alpha := 1 - float64(ca)/65535
 		r += p.w * (float64(cr)/257 + br*alpha)
 		g += p.w * (float64(cg)/257 + bgc*alpha)
@@ -83,7 +84,11 @@ func logoRaster(data []byte, width int, bg uint32) raster {
 	if err != nil || width < 1 || width > 2048 || src.Bounds().Empty() {
 		return raster{}
 	}
-	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
+	// Convert once to a concrete premultiplied pixel buffer. Avoid boxing
+	// color values through image.Image.At for every supersampling tap.
+	pixels := image.NewRGBA64(src.Bounds())
+	draw.Draw(pixels, pixels.Bounds(), src, src.Bounds().Min, draw.Src)
+	sw, sh := pixels.Bounds().Dx(), pixels.Bounds().Dy()
 	height := max(1, int(math.Round(float64(width)*float64(sh)/float64(sw))))
 	if height > 512 {
 		return raster{}
@@ -102,7 +107,7 @@ func logoRaster(data []byte, width int, bg uint32) raster {
 				for sx := range samples {
 					xx := (float64(x)+(float64(sx)+0.5)/n)*float64(sw)/float64(width) - 0.5
 					yy := (float64(y)+(float64(sy)+0.5)/n)*float64(sh)/float64(height) - 0.5
-					cr, cg, cb := sampleLogo(src, xx, yy, bg)
+					cr, cg, cb := sampleLogo(pixels, xx, yy, bg)
 					r, g, b = r+cr, g+cg, b+cb
 				}
 			}

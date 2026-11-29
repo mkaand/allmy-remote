@@ -67,3 +67,7 @@ Browser CI verifies a single-row three-card overview at 320, 390, 560 and 1280px
 ## Optional external IP acceptance
 
 With the default configuration the external IP remains unavailable. In the reviewed proxy deployment, prove the immediate peer and overwritten header, including rejection of spoofed client headers. Verify the observed external IP against the actual authorized agent connection's egress address; verify reveal/hide, copy, Refresh/F5 masking, no raw IP in the list, and offline/revocation removal. The existing agent is sufficient; no new agent download or database migration. Verify dashboard access controls separately from IP disclosure.
+
+## Automatic recovery acceptance
+
+Confirm the persistent deployment has Docker enabled at boot and effective `unless-stopped` policy. On the authorized Windows agent, keep the same saved enrollment, test a controlled server interruption/recovery and a separately approved real reboot; no manual Connect or Pair should be necessary. CI simulates repeated transient and access-denied responses including redirects before recovery, validates bounded jitter intervals and cancellation, and verifies revoked credentials never reconnect. Test Disconnect and Exit during backoff, and Windows startup independently. The isolated preview retains its explicit restart policy. Do not weaken TLS, Access or credential checks for recovery.

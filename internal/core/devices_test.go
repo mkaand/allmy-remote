@@ -421,8 +421,22 @@ func TestNativeAgentAgainstCore(t *testing.T) {
 	}
 	deniedCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	if err := agent.Run(deniedCtx, state, server.Client(), func(string) {}); err != agent.ErrDenied {
-		t.Fatal("revoked agent reconnected")
+	denied := false
+	if err := agent.Run(deniedCtx, state, server.Client(), func(status string) {
+		if status == "access denied; retrying slowly." {
+			denied = true
+			stop()
+		}
+		if status == "Connected; heartbeat only." {
+			t.Error("revoked agent reconnected")
+		}
+	}); err != nil || !denied {
+		t.Fatal("revoked credential was not denied")
+	}
+	// The previous session context was canceled; use a fresh context to check state.
+	views, err = d.snapshot(context.Background())
+	if err != nil || len(views) != 1 || views[0].Status != "revoked" {
+		t.Fatal("revoked device state changed")
 	}
 }
 

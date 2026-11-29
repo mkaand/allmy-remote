@@ -191,31 +191,51 @@ func Run(ctx context.Context, s State, base *http.Client, report func(string)) e
 
 // RunWithTelemetry sends measurements only when the server negotiates support.
 func RunWithTelemetry(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics) error {
+	return runWithRetry(ctx, s, base, report, collect, waitRetry)
+}
+
+func waitRetry(ctx context.Context, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func runWithRetry(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, wait func(context.Context, time.Duration) bool) error {
 	if !s.Valid() {
 		return errors.New("invalid saved enrollment")
 	}
 	delay := time.Second
+	deniedDelay := time.Minute
 	for ctx.Err() == nil {
 		err := session(ctx, s, base, func() {
 			delay = time.Second
+			deniedDelay = time.Minute
 			report("Connected; heartbeat only.")
 		}, collect)
 		if ctx.Err() != nil {
 			break
 		}
+		// A denial may be transient (for example a proxy starting up).
+		// Never re-enroll, follow redirects or weaken TLS. The server
+		// remains the authority on whether this credential is accepted.
+		interval := delay
 		if errors.Is(err, ErrDenied) {
-			return err
-		}
-		report("Disconnected; retrying.")
-		wait := delay/2 + time.Duration(randv2Int(int64(delay/2)+1))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
+			report("access denied; retrying slowly.")
+			interval = deniedDelay
+			deniedDelay = min(5*time.Minute, 2*deniedDelay)
+		} else {
+			report("Disconnected; retrying.")
 		}
 		delay = min(60*time.Second, 2*delay)
+		jittered := interval/2 + time.Duration(randv2Int(int64(interval/2)+1))
+		if !wait(ctx, jittered) {
+			return nil
+		}
 	}
 	return nil
 }

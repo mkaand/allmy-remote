@@ -4,6 +4,7 @@ import { api, APIError, message, type Device, type Grant } from "./api";
 import { AllMyThemeControls } from "./AllMyThemeControls";
 import { useThemeAdapter } from "./theme";
 import { DeviceIcon, iconOptions } from "./DeviceIcon";
+import { RemoteViewer } from "./RemoteViewer";
 
 type SessionState = "checking" | "signed-out" | "signed-in" | "unavailable";
 
@@ -82,7 +83,7 @@ function Metric({label, value, kind}: {label: string; value?: number; kind: "cpu
   </div>;
 }
 
-function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {device: Device; onRevoke: (id: string) => void; onDelete: (id: string) => void; onEdit: (id: string, name: string, icon: string) => Promise<boolean>; busy: boolean; revealEpoch: number}) {
+function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, viewing, viewBusy, onView, onEnd }: {device: Device; onRevoke: (id: string) => void; onDelete: (id: string) => void; onEdit: (id: string, name: string, icon: string) => Promise<boolean>; busy: boolean; revealEpoch: number; viewing: boolean; viewBusy: boolean; onView: (id: string) => void; onEnd: () => void}) {
   const [confirm, setConfirm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -101,6 +102,7 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {
       <span className={"status " + device.status}><span aria-hidden="true" className="dot" />{device.status}</span>
     </div>
     <p className="last-seen">Last seen: {lastSeen}</p>
+    {viewing && device.status === "online" && device.media_available ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
     {device.status !== "revoked" && <><dl className="metrics">
       <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />
       <Metric label="RAM" kind="ram" value={device.status === "online" ? device.metrics?.ram_percent : undefined} />
@@ -109,7 +111,7 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {
     <p className="small metric-note">Host utilization · System drive · Remote access pending</p>
     <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
     <div className="actions">
-      <button disabled title="Planned">Desktop</button><button disabled title="Planned">Files</button>
+      <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Isolated view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
       <button disabled title="Planned">Terminal</button>
     </div>
     </>}
@@ -140,8 +142,11 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch }: {
   </article>;
 }
 
-function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
-  const [devices, setDevices] = useState<Device[] | null>(null);
+function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => void; initialDevices: Device[] | null}) {
+  const [devices, setDevices] = useState<Device[] | null>(initialDevices);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const endView = useCallback(() => setViewing(null), []);
+  const viewDevice = useCallback((id: string) => setViewing(current => current ?? id), []);
   const [revealEpoch, setRevealEpoch] = useState(0);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
@@ -169,7 +174,8 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
     try {
       const result = await api.devices(controller.signal);
       if (alive.current && !controller.signal.aborted) {
-        setDevices(result);
+        setDevices(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result);
+        setViewing(current => current && result.some(d => d.id === current && d.status === "online" && d.media_available) ? current : null);
         setError("");
       }
     } catch (err) {
@@ -181,12 +187,13 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
 
   useEffect(() => {
     alive.current = true;
-    void refresh();
+    if (initialDevices === null) void refresh();
     const tick = window.setInterval(() => {
       if (document.visibilityState === "visible" && !abort.current) void refresh();
     }, 10000);
     const visible = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible" && !abort.current) void refresh();
+      else if (document.visibilityState !== "visible") endView();
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
@@ -195,7 +202,7 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
       document.removeEventListener("visibilitychange", visible);
       abort.current?.abort();
     };
-  }, [refresh]);
+  }, [refresh, initialDevices, endView]);
 
   useEffect(() => {
     if (!grant) return;
@@ -272,7 +279,7 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
     <section className="summary" aria-label="Overview">
       <article className="panel summary-devices" aria-label="Enrolled devices"><h2>Devices</h2><p className="value">{enrolled?.length ?? "—"}</p></article>
       <article className="panel summary-online" aria-label="Online devices"><h2>Online</h2><p className="value">{online ?? "—"}</p></article>
-      <article className="panel summary-sessions" aria-label="Active sessions (remote desktop pending)"><h2>Sessions</h2><p className="value">—</p></article>
+      <article className="panel summary-sessions" aria-label="Requested or active view sessions"><h2>Sessions</h2><p className="value">{viewing ? "1" : "0"}</p></article>
     </section>
     <section className="panel enrollment" aria-labelledby="enroll-title">
       <div><h2 id="enroll-title">Enroll a device</h2><p>Generate a single-use grant for an authorized agent or mock client. Valid for five minutes.</p></div>
@@ -297,7 +304,7 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
       {error && <p className="error panel" role="alert">{error}{devices !== null ? " Displayed data may be stale." : ""}</p>}
       {devices === null ? <p role="status">Loading devices…</p> : devices.length === 0 ?
         <div className="panel empty"><h3>No devices enrolled</h3><p>Generate a grant to connect an authorized agent.</p></div> :
-        <div className="device-grid">{devices.map(d => <DeviceCard key={d.id} device={d} onRevoke={revoke} onDelete={deleteDevice} onEdit={editDevice} busy={busy} revealEpoch={revealEpoch} />)}</div>}
+        <div className="device-grid">{devices.map(d => <DeviceCard key={d.id} device={d} onRevoke={revoke} onDelete={deleteDevice} onEdit={editDevice} busy={busy} revealEpoch={revealEpoch} viewing={viewing === d.id} viewBusy={viewing !== null} onView={viewDevice} onEnd={endView} />)}</div>}
     </section>
     <section className="panel clipboard"><h2>Universal clipboard</h2><p>Planned · Not enabled. No clipboard data is collected.</p></section>
   </>;
@@ -306,15 +313,16 @@ function Dashboard({ onUnauthorized }: {onUnauthorized: () => void}) {
 function App() {
   const theme = useThemeAdapter();
   const [state, setState] = useState<SessionState>("checking");
+  const [initialDevices, setInitialDevices] = useState<Device[] | null>(null);
   const [logoutError, setLogoutError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
-  const unauthorized = useCallback(() => setState("signed-out"), []);
-  const signedIn = useCallback(() => setState("signed-in"), []);
+  const unauthorized = useCallback(() => { setInitialDevices(null); setState("signed-out"); }, []);
+  const signedIn = useCallback(() => { setInitialDevices(null); setState("signed-in"); }, []);
   const checkSession = useCallback(async (signal?: AbortSignal) => {
     setState("checking");
     try {
-      await api.session(signal);
-      if (!signal?.aborted) setState("signed-in");
+      const devices = await api.devices(signal);
+      if (!signal?.aborted) { setInitialDevices(devices); setState("signed-in"); }
     } catch (err) {
       if (signal?.aborted) return;
       setState(err instanceof APIError && err.status === 401 ? "signed-out" : "unavailable");
@@ -330,9 +338,9 @@ function App() {
     setLogoutError("");
     try {
       await api.logout();
-      setState("signed-out");
+      unauthorized();
     } catch (err) {
-      if (err instanceof APIError && err.status === 401) setState("signed-out");
+      if (err instanceof APIError && err.status === 401) unauthorized();
       else setLogoutError(message(err));
     } finally { setLoggingOut(false); }
   }
@@ -349,8 +357,8 @@ function App() {
     {state === "checking" && <p role="status">Checking session…</p>}
     {state === "unavailable" && <section className="panel"><p role="alert">Server unavailable.</p><button onClick={() => void checkSession()}>Retry</button></section>}
     {state === "signed-out" && <Login onLogin={signedIn} />}
-    {state === "signed-in" && <Dashboard onUnauthorized={unauthorized} />}
-    <footer>AllMy Remote · Sprint 2C · Development preview</footer>
+    {state === "signed-in" && <Dashboard onUnauthorized={unauthorized} initialDevices={initialDevices} />}
+    <footer>AllMy Remote · Sprint 3A.4 · Development preview</footer>
   </main>;
 }
 

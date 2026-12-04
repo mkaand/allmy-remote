@@ -72,3 +72,7 @@ The internal agent sender and native GUI remote-view entry point reuse the exist
 ## Sprint 3A.3c2 isolated integration
 
 Real cookie login and registry credential/control generation are connected to the media Hub in an explicitly constructed loopback TLS harness. Native GUI dispatch is negotiated only at loopback HTTPS origins. Normal Run never enables media routes; existing production presence is unchanged. No browser viewer yet. The following 3A.4 work integrates the viewer using the documented status, first-message ticket and ACK contract. Native consent, capture safety and production security require 3A.5 acceptance.
+
+## Sprint 3A.4 browser viewer and performance
+
+The responsive dashboard keeps masked IPs, telemetry, theme controls, enrollment/edit/revoke/delete and planned clipboard/files/terminal actions. View-only media is gated to the isolated TLS coordinator; the browser validates bounded baseline JPEG before decode, acknowledges after canvas drawing, and expands the same active image. No persistent or background screenshot. Public embedded static files use private ETag revalidation and initial session/list startup is consolidated. Native Local Preview is accessible from Diagnostics. Browser synthetic WSS and Go authenticated integration tests are separate evidence; production deployment, authenticated E2EE and real hardware/browser acceptance are not included.

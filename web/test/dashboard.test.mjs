@@ -8,6 +8,7 @@ import { createServer as createHTTPS } from "node:https";
 import { request as requestHTTP } from "node:http";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { chromium, webkit } from "playwright";
 
 for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]) {
@@ -20,6 +21,9 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
   const env = { ...process.env, ALLMY_DATA_DIR: join(dir, "data"), ALLMY_LISTEN: "127.0.0.1:18888", ALLMY_ORIGIN: origin };
   const password = "test-only-password-long";
   let server, browser, proxy;
+  let viewerFixture = false, wireFrame, viewerAcks = 0, viewerStops = 0;
+  const mediaSession = "A".repeat(43), mediaTicket = "B".repeat(43);
+  const upgraded = new Set();
   try {
     const init = spawn(binary, ["init-admin"], { env, stdio: ["pipe", "ignore", "ignore"] });
     const initialized = once(init, "exit");
@@ -39,11 +43,54 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       "-subj", "/CN=localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
     proxy = createHTTPS({ key: await readFile(key), cert: await readFile(cert) }, (req, res) => {
       const upstream = requestHTTP(backend + req.url, { method: req.method, headers: req.headers }, response => {
-        res.writeHead(response.statusCode, response.headers);
+        const headers = {...response.headers};
+        if (viewerFixture && req.url === "/") headers["content-security-policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://127.0.0.1:18889; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        res.writeHead(response.statusCode, headers);
         response.pipe(res);
       });
       upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
       req.pipe(upstream);
+    });
+    // Isolated synthetic browser peer; real application authentication and
+    // native sender/Hub transfer are tested separately by Go integration CI.
+    proxy.on("upgrade", (req, socket, head) => {
+      if (!viewerFixture || req.url !== "/api/v1/media/viewer" ||
+          req.headers.origin !== origin || req.headers["sec-websocket-protocol"] !== "allmy.media.v1" ||
+          typeof req.headers["sec-websocket-key"] !== "string") { socket.destroy(); return; }
+      upgraded.add(socket);
+      socket.on("close", () => upgraded.delete(socket));
+      socket.on("error", () => socket.destroy());
+      const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: allmy.media.v1\r\n\r\n");
+      let pending = Buffer.alloc(0), attached = false;
+      const consume = chunk => {
+        pending = Buffer.concat([pending, chunk]);
+        if (pending.length > 4096) { socket.destroy(); return; }
+        while (pending.length >= 2) {
+          const opcode = pending[0] & 15, size = pending[1] & 127;
+          if (!(pending[0] & 128) || !(pending[1] & 128) || size > 125) { socket.destroy(); return; }
+          if (pending.length < 6 + size) return;
+          const mask = pending.subarray(2,6), data = Buffer.from(pending.subarray(6,6+size));
+          pending = pending.subarray(6+size);
+          for (let i=0; i<data.length; i++) data[i] ^= mask[i%4];
+          if (opcode === 8) { socket.end(Buffer.from([0x88,0])); return; }
+          if (!attached && opcode === 1) {
+            let value;
+            try { value = JSON.parse(data.toString()); } catch { socket.destroy(); return; }
+            if (value.session !== mediaSession || value.ticket !== mediaTicket) { socket.destroy(); return; }
+            attached = true;
+            const length = wireFrame.length;
+            if (length > 65535) { socket.destroy(); return; }
+            const header = Buffer.alloc(4);
+            header[0] = 0x82; header[1] = 126; header.writeUInt16BE(length,2);
+            socket.write(Buffer.concat([header, wireFrame]));
+          } else if (attached && opcode === 2 && data.length === 12 && data.subarray(0,4).equals(Buffer.from([65,77,1,1])) && data.readBigUInt64BE(4) === 1n) {
+            viewerAcks++;
+          } else { socket.destroy(); return; }
+        }
+      };
+      socket.on("data", consume);
+      if (head.length) consume(head);
     });
     proxy.listen(18889, "127.0.0.1");
     await once(proxy, "listening");
@@ -67,6 +114,29 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
     assert.equal(await logo.isVisible(), true);
     await page.getByText("No devices enrolled", { exact: true }).waitFor();
+    // Measure three authenticated reloads without routing/interception.
+    // Device API is both the authentication check and the initial snapshot.
+    for (let run = 1; run <= 3; run++) {
+      const requests = [];
+      const track = request => requests.push(new URL(request.url()).pathname);
+      page.on("request", track);
+      const start = performance.now();
+      await page.reload({waitUntil: "domcontentloaded"});
+      await page.getByText("No devices enrolled", {exact:true}).waitFor();
+      const readyMs = performance.now() - start;
+      page.off("request", track);
+      const metrics = await page.evaluate(() => {
+        const n = performance.getEntriesByType("navigation")[0];
+        const resources = performance.getEntriesByType("resource");
+        return {ttfb_ms: n.responseStart, dom_ms: n.domContentLoadedEventEnd,
+          transfer_bytes: resources.reduce((a,r)=>a+r.transferSize,0),
+          js_bytes: resources.filter(r=>new URL(r.name).pathname==="/app.js").reduce((a,r)=>a+r.decodedBodySize,0)};
+      });
+      assert.equal(requests.filter(p=>p==="/api/v1/devices").length,1,"one authorized startup snapshot required");
+      assert.equal(requests.filter(p=>p==="/api/v1/session" || p.startsWith("/api/v1/media/")).length,0,"extra startup API or idle media");
+      assert.ok(readyMs < 10000, "dashboard readiness exceeded generous CI guardrail");
+      console.log("DASHBOARD_PERF " + JSON.stringify({engine,run,ready_ms:readyMs,requests:requests.length,...metrics}));
+    }
     await page.emulateMedia({ colorScheme: "light" });
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light" && document.documentElement.dataset.themeMode === "system");
     await page.getByRole("switch", { name: "Switch to dark theme" }).click();
@@ -147,6 +217,57 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       }
     }
     await page.unroute("**/api/v1/devices");
+    // Real browser JPEG decode and binary ACK against a synthetic WSS peer.
+    // No desktop capture, real device or production media enablement.
+    viewerFixture = true;
+    const jpeg = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32; canvas.height = 16;
+      const ctx = canvas.getContext("2d"); ctx.fillStyle = "#2563eb"; ctx.fillRect(0,0,32,16);
+      return canvas.toDataURL("image/jpeg", .75).split(",")[1];
+    }), "base64");
+    const makeFrame = width => {
+      const header = Buffer.alloc(20);
+      header.set([65,77,1,0]); header.writeBigUInt64BE(1n,4);
+      header.writeUInt16BE(width,12); header.writeUInt16BE(16,14); header.writeUInt32BE(jpeg.length,16);
+      return Buffer.concat([header,jpeg]);
+    };
+    wireFrame = makeFrame(32);
+    await page.route("**/api/v1/devices", async route => {
+      const response = await route.fetch();
+      const devices = await response.json();
+      await route.fulfill({response,json:devices.map(d=>({...d,status:"online",media_available:true}))});
+    });
+    await page.route("**/api/v1/media/request", route=>route.fulfill({status:201,json:{session:mediaSession}}));
+    await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
+    await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
+    await page.reload();
+    card = page.getByRole("article", {name:"Mock acceptance device"});
+    await card.getByRole("button", {name:"Desktop"}).waitFor();
+    assert.equal(await card.locator("canvas").count(),0,"idle preview must not allocate a canvas");
+    await card.getByRole("button", {name:"Desktop"}).click();
+    await card.getByText("Live · View only", {exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector("canvas")?.width===32);
+    await card.getByRole("button",{name:"Expand",exact:true}).click();
+    assert.equal(await page.locator(".remote-expanded").count(),1);
+    await page.getByRole("button",{name:"Reduce",exact:true}).click();
+    await card.getByRole("button",{name:"Stop view",exact:true}).click();
+    await card.locator("canvas").waitFor({state:"detached"});
+    for (let i=0;i<50 && (viewerAcks!==1 || viewerStops!==1);i++) await new Promise(r=>setTimeout(r,20));
+    assert.equal(viewerAcks,1,"viewer must acknowledge only processed frame");
+    assert.equal(viewerStops,1,"explicit Stop must terminate session");
+    wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
+    await card.getByRole("button",{name:"Desktop"}).click();
+    for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));
+    assert.equal(viewerStops,2,"malformed frame must stop viewer");
+    assert.equal(viewerAcks,1,"malformed frame must not be acknowledged");
+    await card.locator("canvas").waitFor({state:"detached"});
+    await page.unroute("**/api/v1/media/request");
+    await page.unroute("**/api/v1/media/status");
+    await page.unroute("**/api/v1/media/stop");
+    await page.unroute("**/api/v1/devices");
+    viewerFixture = false;
+    await page.reload();
     await page.setViewportSize({width: 390, height: 844});
     await page.emulateMedia({colorScheme: "light"});
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -188,6 +309,7 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
   } finally {
     if (browser) await browser.close();
     if (proxy) {
+      for (const socket of upgraded) socket.destroy();
       proxy.closeAllConnections();
       await new Promise(resolve => proxy.close(resolve));
     }

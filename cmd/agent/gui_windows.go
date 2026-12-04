@@ -175,7 +175,7 @@ func (u *nativeUI) build() error {
 	u.pair = u.control("BUTTON", "Pair device", button, 36, 320, 424, 42, idPair)
 	u.connect = u.control("BUTTON", "Connect", button, 36, 264, 424, 42, idConnect)
 	u.stop = u.control("BUTTON", "Disconnect", button, 36, 264, 424, 42, idStop)
-	u.previewButton = u.control("BUTTON", "Open Local Preview", button, 22, 370, 452, 36, idPreview)
+	u.previewButton = u.control("BUTTON", "Diagnostics", button, 22, 370, 452, 36, idPreview)
 	p.preferences = u.control("STATIC", "Preferences", 0, 22, 370, 452, 25, 0)
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
@@ -351,7 +351,7 @@ func (u *nativeUI) command(id int) {
 	case idOpen:
 		show(u.hwnd, true)
 	case idPreview:
-		u.openPreview()
+		u.diagnostics()
 	case idPair:
 		u.pairDevice()
 	case idConnect:
@@ -422,6 +422,7 @@ func (u *nativeUI) menu() {
 	appendItem(idOpen, "Open AllMy Remote", false)
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
+	appendItem(idPreview, "Diagnostics", u.preview != nil || u.exiting)
 	appendItem(idExit, "Exit", false)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
@@ -614,5 +615,25 @@ func runGUI(auto bool) error {
 			user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
 			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
 		}
+	}
+}
+
+func (u *nativeUI) diagnostics() {
+	if u.preview != nil || u.exiting || u.remotePrompt {
+		return
+	}
+	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
+	if menu == 0 {
+		return
+	}
+	defer user32.NewProc("DestroyMenu").Call(menu)
+	user32.NewProc("AppendMenuW").Call(menu, 0, 1, uintptr(unsafe.Pointer(wide("Open Local Preview"))))
+	var p point
+	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
+	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
+	id, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(p.X), uintptr(p.Y), 0, u.hwnd, 0)
+	user32.NewProc("PostMessageW").Call(u.hwnd, 0, 0, 0)
+	if id == 1 {
+		u.openPreview()
 	}
 }

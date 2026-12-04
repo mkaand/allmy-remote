@@ -62,6 +62,8 @@ jobs:
         env:
           ALLMY_MEDIA_PERF: '1'
         run: go test -mod=readonly ./internal/media -run '^TestSyntheticRelayPerformance$' -count=1 -v
+      - name: Static asset performance
+        run: go test -mod=readonly ./internal/core -run '^TestStaticRevalidation$' -count=1 -v
       - name: Static binary
         run: CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /tmp/allmy-remote ./cmd/server
       - name: Browser acceptance

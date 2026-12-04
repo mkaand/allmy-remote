@@ -50,3 +50,7 @@ For review in 3A.4 after secure media transport: responsive device-card thumbnai
 ### Authenticated control integration
 
 3A.3c2 connects real login and enrolled current control generation to the isolated relay and native GUI request dispatch; media remains disabled in normal runtime. 3A.4 is the next viewer/dashboard development stage, including approved Diagnostics change. Do not deploy public media until the separately approved 3A.5 acceptance gates. The planned chat handoff remains after 3A.4.
+
+### Sprint 3A.4 dashboard and viewer
+
+Responsive two-column/single-column device grid, active-session-only canvas, expand/reduce and Stop, explicit server capability gating and native Diagnostics entry. Performance work removes the sequential startup session request, reuses equal registry snapshots, and revalidates immutable embedded public assets with ETags. Existing AllMy Theme Controls and stored Light/Dark/Auto preferences remain. CI includes browser readiness/transfer/request-count measurements and synthetic JPEG viewer lifecycle. No production enablement or deployment; handoff before 3A.5 after software CI acceptance.

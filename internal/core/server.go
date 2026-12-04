@@ -27,30 +27,17 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, static, "index.html")
 	})
-	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, static, "style.css")
-	})
-	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		http.ServeFileFS(w, r, static, "app.js")
-	})
-	mux.HandleFunc("GET /allmy-theme-init.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		http.ServeFileFS(w, r, static, "allmy-theme-init.js")
-	})
-	mux.HandleFunc("GET /allmy-theme-controls.css", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, static, "allmy-theme-controls.css")
-	})
 	for route, filename := range map[string]string{
-		"/logo.png":             "logo.png",
-		"/logo-dark.png":        "logo-dark.png",
-		"/favicon.png":          "apple-touch-icon.png",
-		"/apple-touch-icon.png": "apple-touch-icon.png",
+		"/style.css":                "style.css",
+		"/app.js":                   "app.js",
+		"/allmy-theme-init.js":      "allmy-theme-init.js",
+		"/allmy-theme-controls.css": "allmy-theme-controls.css",
+		"/logo.png":                 "logo.png",
+		"/logo-dark.png":            "logo-dark.png",
+		"/favicon.png":              "apple-touch-icon.png",
+		"/apple-touch-icon.png":     "apple-touch-icon.png",
 	} {
-		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "image/png")
-			http.ServeFileFS(w, r, static, filename)
-		})
+		mux.HandleFunc("GET "+route, staticAsset(static, filename))
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		status(w, http.StatusOK, "ok")
@@ -76,6 +63,9 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		if auth != nil && auth.devices.media != nil && auth.devices.media.localRequest(r) {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

@@ -311,6 +311,7 @@ type deviceView struct {
 	Metrics             *telemetry.Metrics `json:"metrics,omitempty"`
 	InternalIPAvailable bool               `json:"internal_ip_available"`
 	ExternalIPAvailable bool               `json:"external_ip_available"`
+	MediaAvailable      bool               `json:"media_available,omitempty"`
 }
 
 func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
@@ -346,6 +347,7 @@ func (d *DeviceRegistry) snapshot(ctx context.Context) ([]deviceView, error) {
 			v.Status = "revoked"
 		} else if c := d.active[v.ID]; c != nil && !c.lastSeen.IsZero() && d.now().Sub(c.lastSeen) < offlineAfter {
 			v.Status = "online"
+			v.MediaAvailable = d.media != nil && c.generation != 0
 			v.ExternalIPAvailable = c.externalIP != ""
 			if c.sample != nil {
 				v.Metrics = &c.sample.Metrics

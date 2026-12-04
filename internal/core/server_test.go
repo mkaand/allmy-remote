@@ -39,7 +39,12 @@ func TestRoutes(t *testing.T) {
 			if res.Code != tt.code || !strings.Contains(res.Body.String(), tt.body) {
 				t.Fatalf("unexpected response: %d %q", res.Code, res.Body.String())
 			}
-			if res.Header().Get("Cache-Control") != "no-store" ||
+			cache := "no-store"
+			switch tt.path {
+			case "/style.css", "/app.js", "/allmy-theme-init.js", "/allmy-theme-controls.css":
+				cache = "private, no-cache"
+			}
+			if res.Header().Get("Cache-Control") != cache ||
 				res.Header().Get("X-Content-Type-Options") != "nosniff" ||
 				res.Header().Get("Content-Security-Policy") == "" {
 				t.Fatal("missing response security headers")
@@ -109,5 +114,38 @@ func TestGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(6 * time.Second):
 		t.Fatal("shutdown timed out")
+	}
+}
+
+func TestStaticRevalidation(t *testing.T) {
+	h := Handler(func() bool { return true }, nil)
+	for _, path := range []string{"/app.js", "/style.css", "/logo.png", "/allmy-theme-init.js", "/allmy-theme-controls.css"} {
+		first := httptest.NewRecorder()
+		h.ServeHTTP(first, httptest.NewRequest("GET", path, nil))
+		tag := first.Header().Get("ETag")
+		if first.Code != 200 || tag == "" || first.Header().Get("Cache-Control") != "private, no-cache" {
+			t.Fatal("static asset missing revalidation policy")
+		}
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("If-None-Match", tag)
+		second := httptest.NewRecorder()
+		h.ServeHTTP(second, req)
+		if second.Code != 304 || second.Body.Len() != 0 {
+			t.Fatal("static revalidation transferred a body")
+		}
+		req.Header.Set("If-None-Match", "\"stale\"")
+		third := httptest.NewRecorder()
+		h.ServeHTTP(third, req)
+		if third.Code != 200 || third.Body.Len() != first.Body.Len() {
+			t.Fatal("changed asset validator did not return content")
+		}
+		t.Logf("STATIC_ASSET path=%s cold_body_bytes=%d revalidated_body_bytes=%d", path, first.Body.Len(), second.Body.Len())
+	}
+	for _, path := range []string{"/", "/health", "/api/v1/session", "/api/v1/devices"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") != "" {
+			t.Fatal("non-static response became cacheable")
+		}
 	}
 }

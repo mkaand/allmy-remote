@@ -8,6 +8,7 @@ export type Device = {
   metrics?: {cpu_percent?: number; ram_percent?: number; disk_percent?: number};
   internal_ip_available?: boolean;
   external_ip_available?: boolean;
+  media_available?: boolean;
 };
 
 export type Grant = { grant: string; expires_at: number };
@@ -35,6 +36,9 @@ async function request<T>(path: string, method = "GET", body?: unknown, signal?:
 }
 
 export const api = {
+  mediaRequest: (device: string, signal: AbortSignal) => request<{session: string}>("/media/request", "POST", {device}, signal),
+  mediaStatus: (session: string, signal: AbortSignal) => request<{state: string; ticket?: string}>("/media/status", "POST", {session}, signal),
+  mediaStop: (session: string) => request<{status: string}>("/media/stop", "POST", {session}, AbortSignal.timeout(3000)),
   session: (signal?: AbortSignal) => request<{status: string}>("/session", "GET", undefined, signal),
   login: (password: string) => request<{status: string}>("/session/login", "POST", {username: "admin", password}),
   logout: () => request<{status: string}>("/session/logout", "POST"),

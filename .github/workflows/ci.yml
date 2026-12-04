@@ -100,7 +100,7 @@ jobs:
         run: |
           python tools/windows_icon.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -mod=readonly ./internal/agent ./cmd/agent
+          go test -mod=readonly ./internal/agent ./internal/capture ./cmd/agent
       - name: Agent build
         run: |
           $version = "0.2.0-preview.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"

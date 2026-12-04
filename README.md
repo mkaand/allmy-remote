@@ -111,3 +111,7 @@ Once explicitly connected, a valid saved enrollment keeps retrying until local D
 ### Agent build identity and appearance
 
 Both Windows preview executables carry the same `0.2.0-preview.<CI run number>.<run attempt>` version. Each CI build or rerun receives a new identity, shown in the GUI footer, tray tooltip and console `--version` (without opening or locking the enrollment). Local builds fall back to the embedded VCS revision when available. This is a preview version, not a public stable release. The native UI uses Segoe UI with consistent body, heading and semibold action typography. The logo is converted once to a concrete premultiplied raster source to avoid per-tap color allocations while preserving alpha-aware sampling. Actual Windows working set and visual acceptance must be remeasured; no new dependency or runtime memory trimming.
+
+### Isolated media session contract (Sprint 3A.3a)
+
+The internal media package defines a bounded in-memory view-only session manager and a versioned binary frame contract. It is not connected to HTTP routes, agent control messages, capture or browser rendering. No network media, public endpoint, database change or new dependency is introduced. See [media protocol](docs/media-protocol-v1.md). Local preview functional acceptance on the first authorized Windows host passed; clean-start idle passed, but a prior idle sample exceeded the memory budget and sustained active/recovery benchmarks were not completed. Performance acceptance remains partial; production media is blocked.

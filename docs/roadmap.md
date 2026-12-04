@@ -29,3 +29,12 @@ Initial test target is a single Windows 11 x64 host; additional platforms must n
 ## Candidate: dashboard device thumbnails
 
 For review in 3A.4 after secure media transport: responsive device-card thumbnails derived from a locally authorized active view session, with compact layout on mobile, grid layout on desktop, timestamp/status and an explicit unavailable placeholder. Default off outside authorized viewing; no background capture, persistent screenshots or stale offline image retention without separate explicit policy approval. Reuse bounded media rather than additional capture pipelines; enforce authorization, revocation, logout cleanup and reviewed confidentiality design. This is a candidate, not an implemented feature or approval for unattended snapshots.
+
+## Sprint 3A.3 implementation sequence
+
+- 3A.3a: internal bounded session manager and binary protocol; no network routes or agent integration.
+- 3A.3b: isolated authenticated media relay, bounded flow control and synthetic peer tests; default disabled.
+- 3A.3c: authorized Windows capture integration with visible consent and stop; no unattended capture.
+- 3A.4: responsive viewer and dashboard device cards; preserve existing CPU/RAM/system-drive colored bars, IP masking, device management, enrollment and theme controls. Authorized active-session thumbnails only. Move local preview to Diagnostics in a subsequent agent UI revision.
+
+3A.2d is closed as partial measurement: functional local preview 24/24 passed, clean-start idle passed, earlier idle working set failed, sustained active and post-capture recovery not measured. Keep resource recovery and end-to-end performance open for 3A.5; no new manual benchmark in 3A.3a.

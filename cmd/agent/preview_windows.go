@@ -198,8 +198,8 @@ func previewFit(w, h, maxW, maxH int) (int, int) {
 }
 
 type previewMemory struct {
-	Size, Faults                                                   uint32
-	PeakWS, WS                                                     uintptr
+	Size, Faults                                                     uint32
+	PeakWS, WS                                                       uintptr
 	PeakPaged, Paged, PeakNonpaged, Nonpaged, Pagefile, PeakPagefile uintptr
 }
 

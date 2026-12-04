@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/mkaand/allmy-remote/internal/media"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
 )
 
@@ -41,6 +42,7 @@ type DeviceRegistry struct {
 	attemptStart time.Time
 	attempts     int
 	trustedProxy netip.Addr
+	media        *mediaCoordinator
 }
 
 type deviceConnection struct {
@@ -48,6 +50,8 @@ type deviceConnection struct {
 	lastSeen   time.Time
 	sample     *telemetry.Sample
 	externalIP string
+	generation uint64
+	mediaKey   string
 }
 
 func NewDeviceRegistry(store *Store) *DeviceRegistry {
@@ -66,6 +70,9 @@ func (d *DeviceRegistry) Close() {
 	d.cancel()
 	d.mu.Unlock()
 	d.connections.Wait()
+	if d.media != nil {
+		d.media.close()
+	}
 }
 
 func (d *DeviceRegistry) register(mux *http.ServeMux, auth *Auth) {
@@ -379,6 +386,9 @@ func (d *DeviceRegistry) revokeDevice(ctx context.Context, id string) (bool, err
 	if err != nil || n != 1 {
 		return false, err
 	}
+	if d.media != nil {
+		d.media.hub.StopDevice(id)
+	}
 	if c := d.active[id]; c != nil {
 		c.cancel()
 		delete(d.active, id)
@@ -464,6 +474,7 @@ type controlMessage struct {
 	ID            string          `json:"id"`
 	CorrelationID string          `json:"correlation_id,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
+	Offer         *media.Offer    `json:"offer,omitempty"`
 }
 
 func parseControl(data []byte, expected string) (controlMessage, bool) {
@@ -474,7 +485,7 @@ func parseControl(data []byte, expected string) (controlMessage, bool) {
 		return m, false
 	}
 	p := bytes.TrimSpace(m.Payload)
-	valid := m.Version == 1 && m.Type == expected && validName(m.ID) && m.CorrelationID == ""
+	valid := m.Version == 1 && m.Type == expected && validName(m.ID) && m.CorrelationID == "" && m.Offer == nil
 	if len(p) == 0 || bytes.Equal(p, []byte("null")) || bytes.Equal(p, []byte("{}")) {
 		return m, valid
 	}
@@ -522,6 +533,9 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		cancel()
 		d.mu.Lock()
+		if d.media != nil && entry.generation != 0 {
+			d.media.hub.StopConnection(id, entry.generation)
+		}
 		if d.active[id] == entry {
 			delete(d.active, id)
 		}
@@ -530,6 +544,9 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	var protocols []string
 	if platform == "windows" {
 		protocols = []string{telemetry.Protocol}
+		if d.media != nil && d.media.localRequest(r) {
+			protocols = []string{media.ControlProtocol, telemetry.Protocol}
+		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: protocols})
 	if err != nil {
@@ -537,6 +554,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(64 << 10)
+	mediaNegotiated := conn.Subprotocol() == media.ControlProtocol
 
 	expected := "hello"
 	var previous time.Time
@@ -559,7 +577,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		var sample *telemetry.Sample
 		p := bytes.TrimSpace(msg.Payload)
 		if expected == "heartbeat" && len(p) != 0 && !bytes.Equal(p, []byte("null")) && !bytes.Equal(p, []byte("{}")) {
-			if conn.Subprotocol() != telemetry.Protocol {
+			if conn.Subprotocol() != telemetry.Protocol && !mediaNegotiated {
 				return
 			}
 			value, err := telemetry.Parse(p)
@@ -585,9 +603,21 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		}
 		entry.lastSeen = now
 		entry.sample = sample
+		var offer *media.Offer
+		if mediaNegotiated {
+			if entry.generation == 0 {
+				if !d.media.bindLocked(entry) {
+					d.mu.Unlock()
+					return
+				}
+			}
+			if expected == "heartbeat" {
+				offer = d.media.offerLocked(id, entry)
+			}
+		}
 		d.mu.Unlock()
 		previous = now
-		ack := controlMessage{Version: 1, Type: expected + "_ack", ID: msg.ID, CorrelationID: msg.ID}
+		ack := controlMessage{Version: 1, Type: expected + "_ack", ID: msg.ID, CorrelationID: msg.ID, Offer: offer}
 		data, err = json.Marshal(ack)
 		if err != nil {
 			return

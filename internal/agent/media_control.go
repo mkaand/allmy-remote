@@ -1,0 +1,77 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/mkaand/allmy-remote/internal/media"
+)
+
+// ViewHandler is called on a bounded worker tied to the control connection.
+// It must never approve without explicit local consent and a visible Stop UI.
+// Return on cancellation even if a native consent prompt is still visible.
+type ViewHandler func(context.Context, ViewRequest)
+
+type ViewRequest struct {
+	state  State
+	offer  media.Offer
+	client *http.Client
+}
+
+func (r ViewRequest) call(ctx context.Context, path string) (*http.Response, error) {
+	if !r.state.Valid() || !media.IsolatedOrigin(r.state.Origin) || !token(r.offer.Session, 32) || !token(r.offer.ConnectionKey, 32) || r.client == nil {
+		return nil, errors.New("invalid view request")
+	}
+	body, _ := json.Marshal(map[string]string{"session": r.offer.Session})
+	req, err := http.NewRequestWithContext(ctx, "POST", r.state.Origin+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("media control unavailable")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.state.Credential)
+	req.Header.Set("X-AllMy-Control-Key", r.offer.ConnectionKey)
+	res, err := client(r.client).Do(req)
+	if err != nil {
+		return nil, errors.New("media control unavailable")
+	}
+	if res.StatusCode != http.StatusOK {
+		_ = res.Body.Close()
+		return nil, errors.New("media control denied")
+	}
+	return res, nil
+}
+
+// Approve is deliberately a separate action from receiving the offer.
+func (r ViewRequest) Approve(ctx context.Context) (MediaGrant, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := r.call(ctx, "/api/v1/media/approve")
+	if err != nil {
+		return MediaGrant{}, err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Session string `json:"session"`
+		Ticket  string `json:"ticket"`
+	}
+	dec := json.NewDecoder(io.LimitReader(res.Body, 1025))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&result) != nil || dec.Decode(new(any)) != io.EOF || result.Session != r.offer.Session || !token(result.Ticket, 32) {
+		return MediaGrant{}, errors.New("invalid media grant")
+	}
+	return MediaGrant{Session: result.Session, Ticket: result.Ticket}, nil
+}
+
+func (r ViewRequest) stop(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	res, err := r.call(ctx, "/api/v1/media/agent-stop")
+	if err == nil {
+		_ = res.Body.Close()
+	}
+}

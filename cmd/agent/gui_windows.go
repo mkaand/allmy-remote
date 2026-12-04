@@ -26,6 +26,7 @@ const (
 	wmSystem  = 0x0112
 	wmTray    = 0x8001
 	wmUpdate  = 0x8002
+	wmRemote  = 0x8003
 	idPair    = 101
 	idConnect = 102
 	idStop    = 103
@@ -98,6 +99,8 @@ type nativeUI struct {
 	appearance                 appearanceUI
 	previewButton              uintptr
 	preview                    *localPreview
+	remoteOffer                *remoteUIOffer
+	remotePrompt               bool
 }
 
 var currentUI *nativeUI
@@ -291,9 +294,9 @@ func (u *nativeUI) start() {
 	}
 	s := u.state
 	u.begin(func(ctx context.Context) error {
-		return agent.RunWithTelemetry(ctx, s, http.DefaultClient, func(message string) {
+		return agent.RunWithMedia(ctx, s, http.DefaultClient, func(message string) {
 			u.publish(uiEvent{message: message})
-		}, windowsCollector())
+		}, windowsCollector(), u.handleRemoteOffer)
 	}, "Connecting...")
 }
 
@@ -475,6 +478,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			case 0x0205:
 				u.menu()
 			}
+			return 0
+		case wmRemote:
+			u.dispatchRemoteOffer()
 			return 0
 		case wmUpdate:
 			u.mu.Lock()

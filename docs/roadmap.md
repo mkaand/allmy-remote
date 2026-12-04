@@ -46,3 +46,7 @@ For review in 3A.4 after secure media transport: responsive device-card thumbnai
 ### Windows integration split
 
 3A.3c first slice: isolated native sender and consent/Stop entry point, no live control dispatch or media route. Remaining 3A.3c: authenticated isolated coordinator, current device generation and login lifecycle, explicit local request/approval dispatch, route admission and end-to-end synthetic verification. Do not mark 3A.3c accepted until the remaining integration is complete. 3A.4 viewer and dashboard remain the final development stage before the planned 3A.5 security/performance acceptance handoff.
+
+### Authenticated control integration
+
+3A.3c2 connects real login and enrolled current control generation to the isolated relay and native GUI request dispatch; media remains disabled in normal runtime. 3A.4 is the next viewer/dashboard development stage, including approved Diagnostics change. Do not deploy public media until the separately approved 3A.5 acceptance gates. The planned chat handoff remains after 3A.4.

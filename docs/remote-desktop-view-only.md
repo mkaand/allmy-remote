@@ -68,3 +68,7 @@ The media Hub adds a dedicated opaque binary relay with bounded buffer ownership
 ## Sprint 3A.3c first slice: sender and native consent boundary
 
 The internal agent sender and native GUI remote-view entry point reuse the existing capture and encoder, with explicit consent, visible local Stop and fail-closed activation. The local-only preview continues to use its original in-process path. No control-channel request dispatch or server media routes are registered yet; actual remote capture is not available. See [media protocol](media-protocol-v1.md) for the activation message and proposed attachment request. The remaining 3A.3c coordinator must bind real operator login and current device generation, enforce authoritative revocation, expiry and exact Origin, and prove isolated integration before 3A.4 viewer work.
+
+## Sprint 3A.3c2 isolated integration
+
+Real cookie login and registry credential/control generation are connected to the media Hub in an explicitly constructed loopback TLS harness. Native GUI dispatch is negotiated only at loopback HTTPS origins. Normal Run never enables media routes; existing production presence is unchanged. No browser viewer yet. The following 3A.4 work integrates the viewer using the documented status, first-message ticket and ACK contract. Native consent, capture safety and production security require 3A.5 acceptance.

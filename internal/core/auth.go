@@ -139,6 +139,11 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := sha256.Sum256(raw)
+	// Serialize login replacement with media admission and revocation.
+	if a.devices.media != nil {
+		a.devices.mu.Lock()
+		defer a.devices.mu.Unlock()
+	}
 	now := a.now()
 	tx, err := a.store.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -158,6 +163,9 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if err = tx.Commit(); err != nil {
 		status(w, 503, "unavailable")
 		return
+	}
+	if a.devices.media != nil {
+		a.devices.media.stopAllLocked()
 	}
 	http.SetCookie(w, sessionCookie(base64.RawURLEncoding.EncodeToString(raw), int(sessionTTL.Seconds())))
 	status(w, 200, "authenticated")
@@ -202,6 +210,10 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 		status(w, 401, "unauthorized")
 		return
 	}
+	if a.devices.media != nil {
+		a.devices.mu.Lock()
+		defer a.devices.mu.Unlock()
+	}
 	result, err := a.store.db.ExecContext(r.Context(), "DELETE FROM operator_sessions WHERE token_hash=? AND expires_at>?", hash[:], a.now().Unix())
 	if err != nil {
 		status(w, 503, "unavailable")
@@ -216,6 +228,9 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	if n != 1 {
 		status(w, 401, "unauthorized")
 		return
+	}
+	if a.devices.media != nil {
+		a.devices.media.stopLoginLocked(hash)
 	}
 	status(w, 200, "logged_out")
 }

@@ -347,7 +347,7 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 }
 
 func (u *nativeUI) openPreview() {
-	if u.preview != nil || u.exiting {
+	if u.preview != nil || u.exiting || u.remotePrompt {
 		return
 	}
 	if !alert(u.hwnd, "Capture the primary display for a local preview? The image stays in this process and is never sent or saved. Close, minimize or Stop ends capture.", true) {

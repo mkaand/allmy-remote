@@ -1,4 +1,4 @@
-// Package agent implements the explicitly enrolled, control-only native client.
+// Package agent implements the explicitly enrolled native client.
 package agent
 
 import (
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/mkaand/allmy-remote/internal/media"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
 )
 
@@ -100,34 +101,47 @@ type message struct {
 	ID            string            `json:"id"`
 	CorrelationID string            `json:"correlation_id,omitempty"`
 	Payload       *telemetry.Sample `json:"payload,omitempty"`
+	Offer         *media.Offer      `json:"offer,omitempty"`
 }
 
 func exchange(ctx context.Context, conn *websocket.Conn, kind string, sample *telemetry.Sample) error {
+	_, err := exchangeOffer(ctx, conn, kind, sample, false)
+	return err
+}
+
+func exchangeOffer(ctx context.Context, conn *websocket.Conn, kind string, sample *telemetry.Sample, negotiated bool) (*media.Offer, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return errors.New("message ID unavailable")
+		return nil, errors.New("message ID unavailable")
 	}
 	id := base64.RawURLEncoding.EncodeToString(raw[:])
 	body, _ := json.Marshal(message{Version: 1, Type: kind, ID: id, Payload: sample})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
-		return errors.New("channel write failed")
+		return nil, errors.New("channel write failed")
 	}
 	typ, data, err := conn.Read(ctx)
 	if err != nil || typ != websocket.MessageText {
-		return errors.New("channel acknowledgement missing")
+		return nil, errors.New("channel acknowledgement missing")
 	}
 	var ack message
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&ack) != nil || dec.Decode(new(any)) != io.EOF || ack.Version != 1 || ack.Type != kind+"_ack" || ack.ID != id || ack.CorrelationID != id || ack.Payload != nil {
-		return errors.New("invalid channel acknowledgement")
+		return nil, errors.New("invalid channel acknowledgement")
 	}
-	return nil
+	if ack.Offer != nil && (!negotiated || kind != "heartbeat" || !token(ack.Offer.Session, 32) || !token(ack.Offer.ConnectionKey, 32)) {
+		return nil, errors.New("invalid media offer")
+	}
+	return ack.Offer, nil
 }
 
 func session(ctx context.Context, s State, base *http.Client, online func(), collect func() telemetry.Metrics) error {
+	return sessionMedia(ctx, s, base, online, collect, nil)
+}
+
+func sessionMedia(ctx context.Context, s State, base *http.Client, online func(), collect func() telemetry.Metrics, handle ViewHandler) error {
 	headers := http.Header{"Authorization": {"Bearer " + s.Credential}}
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	var localIP string
@@ -142,6 +156,9 @@ func session(ctx context.Context, s State, base *http.Client, online func(), col
 				ipMu.Unlock()
 			}
 		}})
+	}
+	if handle != nil && media.IsolatedOrigin(s.Origin) {
+		protocols = append([]string{media.ControlProtocol}, protocols...)
 	}
 	conn, response, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(s.Origin, "https")+"/api/v1/device/channel", &websocket.DialOptions{
 		HTTPClient: client(base), HTTPHeader: headers, Subprotocols: protocols,
@@ -159,7 +176,15 @@ func session(ctx context.Context, s State, base *http.Client, online func(), col
 		return err
 	}
 	online()
-	negotiated := collect != nil && conn.Subprotocol() == telemetry.Protocol
+	mediaNegotiated := handle != nil && media.IsolatedOrigin(s.Origin) && conn.Subprotocol() == media.ControlProtocol
+	negotiated := collect != nil && (conn.Subprotocol() == telemetry.Protocol || mediaNegotiated)
+	controlCtx, cancelControl := context.WithCancel(ctx)
+	var remoteWorkers sync.WaitGroup
+	defer func() {
+		cancelControl()
+		remoteWorkers.Wait()
+	}()
+	busy := make(chan struct{}, 1)
 	if negotiated {
 		_ = collect() // Establish the CPU counter baseline.
 	}
@@ -177,8 +202,27 @@ func session(ctx context.Context, s State, base *http.Client, online func(), col
 				ipMu.Unlock()
 				sample = &telemetry.Sample{Metrics: collect(), InternalIP: address}
 			}
-			if err := exchange(ctx, conn, "heartbeat", sample); err != nil {
+			offer, err := exchangeOffer(ctx, conn, "heartbeat", sample, mediaNegotiated)
+			if err != nil {
 				return err
+			}
+			if offer != nil {
+				select {
+				case busy <- struct{}{}:
+					request := ViewRequest{state: s, offer: *offer, client: base}
+					remoteWorkers.Add(1)
+					go func() {
+						defer remoteWorkers.Done()
+						defer func() { <-busy }()
+						handle(controlCtx, request)
+						if controlCtx.Err() == nil {
+							request.stop(controlCtx)
+						}
+					}()
+				default:
+					// The server must not issue a second concurrent offer.
+					return errors.New("overlapping media offer")
+				}
 			}
 		}
 	}
@@ -205,18 +249,29 @@ func waitRetry(ctx context.Context, wait time.Duration) bool {
 	}
 }
 
+// RunWithMedia preserves the legacy heartbeat protocol unless an isolated
+// loopback TLS peer explicitly negotiates media offers. The callback must
+// return on control-context cancellation, including while consent is pending.
+func RunWithMedia(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, handle ViewHandler) error {
+	return runWithRetryMedia(ctx, s, base, report, collect, waitRetry, handle)
+}
+
 func runWithRetry(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, wait func(context.Context, time.Duration) bool) error {
+	return runWithRetryMedia(ctx, s, base, report, collect, wait, nil)
+}
+
+func runWithRetryMedia(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, wait func(context.Context, time.Duration) bool, handle ViewHandler) error {
 	if !s.Valid() {
 		return errors.New("invalid saved enrollment")
 	}
 	delay := time.Second
 	deniedDelay := time.Minute
 	for ctx.Err() == nil {
-		err := session(ctx, s, base, func() {
+		err := sessionMedia(ctx, s, base, func() {
 			delay = time.Second
 			deniedDelay = time.Minute
 			report("Connected; heartbeat only.")
-		}, collect)
+		}, collect, handle)
 		if ctx.Err() != nil {
 			break
 		}

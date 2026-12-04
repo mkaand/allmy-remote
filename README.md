@@ -123,3 +123,7 @@ The internal media Hub pairs already authenticated role sockets, consumes one-ti
 ### Isolated native media sender (Sprint 3A.3c, first slice)
 
 An internal sender connects only to the saved HTTPS origin with the enrolled device credential and a fresh role-bound media ticket, waits for relay activation, then encodes and transmits bounded complete JPEG frames. The native GUI has an internal consent/indicator entry point reusing local-preview safety notifications and mutually exclusive capture. No remote request invokes it yet; normal server routes, presence and local-only preview remain unchanged. The authenticated control coordinator and route integration are still required before actual remote viewing. Synthetic TLS sender tests do not establish hardware acceptance.
+
+### Authenticated isolated control integration (Sprint 3A.3c2)
+
+An explicitly constructed loopback TLS test harness can now use the real application login, enrolled Windows credential, negotiated control connection and one-time role tickets to request and relay view-only sessions. The native GUI dispatches a bounded consent request on its UI thread without blocking heartbeat. The normal server does not enable media routes, and the agent only negotiates media at a loopback HTTPS origin. No deployment, unattended capture, new dependency or schema change. The browser viewer and full production security/real-device acceptance remain later gates.

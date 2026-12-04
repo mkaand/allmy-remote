@@ -38,3 +38,7 @@ For review in 3A.4 after secure media transport: responsive device-card thumbnai
 - 3A.4: responsive viewer and dashboard device cards; preserve existing CPU/RAM/system-drive colored bars, IP masking, device management, enrollment and theme controls. Authorized active-session thumbnails only. Move local preview to Diagnostics in a subsequent agent UI revision.
 
 3A.2d is closed as partial measurement: functional local preview 24/24 passed, clean-start idle passed, earlier idle working set failed, sustained active and post-capture recovery not measured. Keep resource recovery and end-to-end performance open for 3A.5; no new manual benchmark in 3A.3a.
+
+### Relay and synthetic performance gate
+
+3A.3b adds an isolated WSS relay and CI synthetic workload/recovery. The authoritative application auth/control integration and real capture remain gated; 3A.4 viewer implements the bounded ACK protocol and existing approved dashboard design. 3A.5 retains real-device security/performance acceptance, including unresolved 3A.2d active/recovery measurements.

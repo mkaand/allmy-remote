@@ -1,5 +1,5 @@
 // Package media defines the isolated view-only session and wire contract.
-// It does not open a socket, capture a display or authorize a network peer.
+// The relay is isolated from production routes and never captures a display.
 package media
 
 import (

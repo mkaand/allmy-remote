@@ -60,3 +60,7 @@ Integration review corrected the DXGI Output1 DuplicateOutput vtable slot from 2
 ## Sprint 3A.3a isolated session and frame contract
 
 See [media protocol v1](media-protocol-v1.md) for exact framing, token lifetimes, bounded session state and the integration security contract. The package is deliberately unconnected to server routes or agent code. Transport and authoritative authentication/revocation wiring are deferred to subsequent increments. Local preview functional acceptance passed on the first authorized Windows host; performance acceptance is partial (clean-start idle passed, earlier idle failed, sustained active and recovery not measured). Do not interpret the internal state machine as an enabled or production-secure media channel.
+
+## Sprint 3A.3b isolated transport
+
+The media Hub adds a dedicated opaque binary relay with bounded buffer ownership, explicit viewer ACK flow control, strict frame/sequence/rate validation, ping/pong and bounded I/O deadlines. See [media protocol v1](media-protocol-v1.md). The normal server and agent still do not expose or use it. Loopback TLS tests use synthetic credentials, not the application auth system. The following integration must connect trusted current login and device generation, explicit local consent, control cancellation and route admission before any actual capture is streamed. No public deployment or E2EE claim. CI synthetic performance and recovery are additional evidence only; the 3A.2d hardware benchmark remains partial.

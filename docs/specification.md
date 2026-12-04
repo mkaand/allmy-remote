@@ -48,3 +48,7 @@ Before enabling real cross-device clipboard across the Internet, select a review
 - MDN Clipboard API: https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API
 - MDN WebSocket API: https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API
 - SQLite WAL: https://sqlite.org/wal.html
+
+## Sprint 3A design refinement
+
+[View-only desktop design](remote-desktop-view-only.md) refines the initial media proof of concept: DXGI first, complete JPEG, independent bounded media transport, explicit local approval, fail-closed session teardown and isolated testing only. No wire protocol or production media endpoint is implemented by this design milestone. Proposed numeric limits require validation during implementation.

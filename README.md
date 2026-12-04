@@ -2,7 +2,9 @@
 
 A lightweight, self-hosted remote desktop and device management platform, built from scratch. One platform. All your devices.
 
-**Status: Sprint 2C — native Windows agent GUI preview.** The shared login/dashboard header uses the approved multi-device logo with separate transparent light and dark variants. The matching app icon is served locally as a browser favicon and Apple touch icon.  The Go core includes an embedded React/TypeScript dashboard, health/readiness, SQLite WAL storage and single-operator authentication API. Adds a mock-only device registry, one-time enrollment and authenticated WebSocket heartbeat. Includes browser sign-in/out, device cards, enrollment grants, revoke action and persistent system/light/dark theme. Includes a loopback-only persistent Compose preview. A Windows x64 native GUI and optional console agent are included for authorized development testing; remote access and production deployment are not available. Features below remain planned.
+**Status: Sprint 2C runtime preview; Sprint 3A.1 view-only desktop architecture.** The shared login/dashboard header uses the approved multi-device logo with separate transparent light and dark variants. The matching app icon is served locally as a browser favicon and Apple touch icon.  The Go core includes an embedded React/TypeScript dashboard, health/readiness, SQLite WAL storage and single-operator authentication API. Adds a mock-only device registry, one-time enrollment and authenticated WebSocket heartbeat. Includes browser sign-in/out, device cards, enrollment grants, revoke action and persistent system/light/dark theme. Includes a loopback-only persistent Compose preview. A Windows x64 native GUI and optional console agent are included for authorized development testing; remote access and production deployment are not available. Features below remain planned.
+
+The [Sprint 3A view-only desktop design](docs/remote-desktop-view-only.md) defines the initial DXGI/JPEG and independent bounded media channel direction. Screen sharing remains unimplemented; no public media endpoint is enabled.
 
 ## Goals
 

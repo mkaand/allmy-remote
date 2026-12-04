@@ -64,3 +64,7 @@ See [media protocol v1](media-protocol-v1.md) for exact framing, token lifetimes
 ## Sprint 3A.3b isolated transport
 
 The media Hub adds a dedicated opaque binary relay with bounded buffer ownership, explicit viewer ACK flow control, strict frame/sequence/rate validation, ping/pong and bounded I/O deadlines. See [media protocol v1](media-protocol-v1.md). The normal server and agent still do not expose or use it. Loopback TLS tests use synthetic credentials, not the application auth system. The following integration must connect trusted current login and device generation, explicit local consent, control cancellation and route admission before any actual capture is streamed. No public deployment or E2EE claim. CI synthetic performance and recovery are additional evidence only; the 3A.2d hardware benchmark remains partial.
+
+## Sprint 3A.3c first slice: sender and native consent boundary
+
+The internal agent sender and native GUI remote-view entry point reuse the existing capture and encoder, with explicit consent, visible local Stop and fail-closed activation. The local-only preview continues to use its original in-process path. No control-channel request dispatch or server media routes are registered yet; actual remote capture is not available. See [media protocol](media-protocol-v1.md) for the activation message and proposed attachment request. The remaining 3A.3c coordinator must bind real operator login and current device generation, enforce authoritative revocation, expiry and exact Origin, and prove isolated integration before 3A.4 viewer work.

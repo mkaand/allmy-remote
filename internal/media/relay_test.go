@@ -113,6 +113,10 @@ func (f *fixture) connect(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 	agent := f.dial(t, "agent", f.tickets.Agent)
 	viewer := f.dial(t, "viewer", f.tickets.Viewer)
 	waitSignal(t, f.s.Ready)
+	start := StartMessage()
+	if !bytes.Equal(readBinary(t, agent), start[:]) {
+		t.Fatal("missing activation message")
+	}
 	return agent, viewer
 }
 

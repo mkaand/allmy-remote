@@ -33,6 +33,7 @@ type previewStats struct {
 
 type localPreview struct {
 	owner           *nativeUI
+	remote          func(context.Context, func() bool) error
 	hwnd, button    uintptr
 	registered      bool
 	powerRegistered bool
@@ -169,6 +170,15 @@ func (p *localPreview) run(ctx context.Context) {
 		p.mu.Unlock()
 		return
 	}
+	if p.remote != nil {
+		err := p.remote(ctx, func() bool {
+			return ctx.Err() == nil && localDesktop()
+		})
+		p.mu.Lock()
+		p.err = err
+		p.mu.Unlock()
+		return
+	}
 	var encoder capture.Encoder
 	err := capture.RunPrimary(ctx, func(frame capture.Frame) error {
 		if err := ctx.Err(); err != nil {
@@ -260,6 +270,11 @@ func (p *localPreview) paint() {
 	u := p.owner
 	user32.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&r)), u.appearance.bgBrush)
 	s := func(n int) int32 { return int32(n * u.dpi / 96) }
+	if p.remote != nil {
+		drawLabel(dc, u.appearance.headingFont, "REMOTE VIEW SESSION - STOP TO END", uiRect{s(12), s(8), r.Right - s(12), s(38)}, u.appearance.colors.danger, 0x25)
+		drawLabel(dc, u.appearance.bodyFont, "Primary display may be shared with the authorized operator. View only. Close, minimize or Stop ends the session.", uiRect{s(12), s(48), r.Right - s(12), r.Bottom - s(76)}, u.appearance.colors.text, 0x15)
+		return
+	}
 	drawLabel(dc, u.appearance.headingFont, "CAPTURE ACTIVE - LOCAL ONLY", uiRect{s(12), s(8), r.Right - s(12), s(38)}, u.appearance.colors.danger, 0x25)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -323,7 +338,11 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 	err := p.err
 	p.mu.Unlock()
 	if err != nil && !errors.Is(err, context.Canceled) {
-		alert(u.hwnd, "Local preview ended: "+err.Error(), false)
+		if p.remote != nil {
+			alert(u.hwnd, "Remote view session ended.", false)
+		} else {
+			alert(u.hwnd, "Local preview ended: "+err.Error(), false)
+		}
 	}
 }
 
@@ -334,12 +353,29 @@ func (u *nativeUI) openPreview() {
 	if !alert(u.hwnd, "Capture the primary display for a local preview? The image stays in this process and is never sent or saved. Close, minimize or Stop ends capture.", true) {
 		return
 	}
-	if u.preview != nil || u.exiting || !localDesktop() {
+	u.openCapture(context.Background(), nil)
+}
+
+// openRemotePreview is the UI-thread-only entry point for a future trusted
+// coordinator. The callback must obtain a fresh ticket only after this
+// consent and visible indicator; no network-driven caller is wired yet.
+func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
+	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
+		return
+	}
+	if !alert(u.hwnd, "Allow the authenticated remote operator to VIEW the primary display? Screen images will be transmitted to the remote viewer. No keyboard, mouse or clipboard access. Close, minimize or Stop ends sharing.", true) {
+		return
+	}
+	u.openCapture(parent, run)
+}
+
+func (u *nativeUI) openCapture(parent context.Context, remote func(context.Context, func() bool) error) {
+	if parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
 		alert(u.hwnd, "Active unlocked local console required.", false)
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	p := &localPreview{owner: u, cancel: cancel, done: make(chan struct{}), cpu: "N/A", ws: "N/A"}
+	ctx, cancel := context.WithCancel(parent)
+	p := &localPreview{owner: u, remote: remote, cancel: cancel, done: make(chan struct{}), cpu: "N/A", ws: "N/A"}
 	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
 	wc := windowClass{Proc: previewCallback, Instance: u.instance, Icon: u.icon, Cursor: cursor, Background: 6, ClassName: wide("AllMyRemoteLocalPreview")}
 	wc.Size = uint32(unsafe.Sizeof(wc))
@@ -359,7 +395,11 @@ func (u *nativeUI) openPreview() {
 	}
 	w, h := min(780*u.dpi/96, int(work.Right-work.Left)), min(530*u.dpi/96, int(work.Bottom-work.Top))
 	x, y := int(work.Left)+(int(work.Right-work.Left)-w)/2, int(work.Top)+(int(work.Bottom-work.Top)-h)/2
-	p.hwnd, _, _ = user32.NewProc("CreateWindowExW").Call(8, uintptr(unsafe.Pointer(wc.ClassName)), uintptr(unsafe.Pointer(wide("AllMy Remote | Local Preview"))), 0x00ca0000, uintptr(x), uintptr(y), uintptr(w), uintptr(h), u.hwnd, 0, u.instance, 0)
+	title := "AllMy Remote | Local Preview"
+	if remote != nil {
+		title = "AllMy Remote | Remote View Session"
+	}
+	p.hwnd, _, _ = user32.NewProc("CreateWindowExW").Call(8, uintptr(unsafe.Pointer(wc.ClassName)), uintptr(unsafe.Pointer(wide(title))), 0x00ca0000, uintptr(x), uintptr(y), uintptr(w), uintptr(h), u.hwnd, 0, u.instance, 0)
 	if p.hwnd == 0 {
 		cancel()
 		user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wc.ClassName)), u.instance)
@@ -397,7 +437,7 @@ func (u *nativeUI) openPreview() {
 	show(p.hwnd, true)
 	user32.NewProc("UpdateWindow").Call(p.hwnd)
 	visible, _, _ := user32.NewProc("IsWindowVisible").Call(p.hwnd)
-	if visible == 0 || p.stopping || !localDesktop() {
+	if visible == 0 || p.stopping || ctx.Err() != nil || !localDesktop() {
 		close(p.done)
 		u.finishPreview(p)
 		return
@@ -474,7 +514,7 @@ func previewProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 						iconic, _, _ := user32.NewProc("IsIconic").Call(hwnd)
 						if visible == 0 || iconic != 0 || !localDesktop() {
 							u.stopPreview()
-						} else {
+						} else if p.remote == nil {
 							p.sample()
 							user32.NewProc("InvalidateRect").Call(hwnd, 0, 0)
 						}

@@ -269,3 +269,11 @@ func runPair(parent context.Context, agent, viewer *websocket.Conn) {
 	}
 	workers.Wait()
 }
+
+// StartSize is the size of the one server-to-agent activation message.
+// It is sent only after both role attachments have been accepted.
+const StartSize = 4
+
+func StartMessage() [StartSize]byte {
+	return [StartSize]byte{'A', 'M', Version, 2}
+}

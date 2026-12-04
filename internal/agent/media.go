@@ -1,0 +1,146 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/mkaand/allmy-remote/internal/capture"
+	"github.com/mkaand/allmy-remote/internal/media"
+)
+
+// MediaGrant is a short-lived, single-use attachment issued by the trusted
+// coordinator after local approval. It is never persisted or logged.
+type MediaGrant struct {
+	Session string
+	Ticket  string
+}
+
+// CaptureSource borrows native BGRA frames synchronously. The source must
+// return on context cancellation; native driver calls may delay that return.
+type CaptureSource func(context.Context, func(capture.Frame) error) error
+
+// RunMediaSender is a single authorized view-only session, not a reconnect
+// loop. The caller must bind ctx to current control presence and explicit
+// local consent, and keep a visible Stop indicator until this function returns.
+// No current production control path invokes this function.
+func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *http.Client, allowed func() bool, source CaptureSource) error {
+	if !state.Valid() || !token(grant.Session, 32) || !token(grant.Ticket, 32) || base == nil || allowed == nil || source == nil || ctx.Err() != nil || !allowed() {
+		return errors.New("media session unavailable")
+	}
+	headers := http.Header{
+		"Authorization":         {"Bearer " + state.Credential},
+		"X-AllMy-Media-Session": {grant.Session},
+		"X-AllMy-Media-Ticket":  {grant.Ticket},
+	}
+	dialCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(state.Origin, "https")+"/api/v1/media/agent", &websocket.DialOptions{
+		HTTPClient:      client(base),
+		HTTPHeader:      headers,
+		Subprotocols:    []string{media.Protocol},
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	stop()
+	if err != nil {
+		return errors.New("media attachment failed")
+	}
+	defer conn.CloseNow()
+	if conn.Subprotocol() != media.Protocol {
+		return errors.New("media protocol unavailable")
+	}
+	conn.SetReadLimit(media.StartSize)
+	startCtx, stop := context.WithTimeout(ctx, media.AttachmentTTL)
+	kind, data, err := conn.Read(startCtx)
+	stop()
+	start := media.StartMessage()
+	if err != nil || kind != websocket.MessageBinary || !bytes.Equal(data, start[:]) || ctx.Err() != nil || !allowed() {
+		return errors.New("media activation denied")
+	}
+
+	sessionCtx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		defer cancel()
+		// Service control frames; any further application message is invalid.
+		_, _, _ = conn.Read(sessionCtx)
+	}()
+	go func() {
+		defer workers.Done()
+		defer cancel()
+		ticker := time.NewTicker(media.PingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, stop := context.WithTimeout(sessionCtx, media.PongTimeout)
+				err := conn.Ping(pingCtx)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		_ = conn.CloseNow()
+		workers.Wait()
+	}()
+
+	var encoder capture.Encoder
+	buffer := make([]byte, media.MaxMessageSize)
+	defer clear(buffer)
+	var seq uint64
+	var last time.Time
+	check := func() error {
+		if err := sessionCtx.Err(); err != nil {
+			return err
+		}
+		if !allowed() {
+			return errors.New("local capture permission ended")
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	return source(sessionCtx, func(frame capture.Frame) error {
+		if err := check(); err != nil {
+			return err
+		}
+		now := time.Now()
+		if !last.IsZero() && now.Sub(last) < time.Second/media.MaxFPS {
+			return nil // Drop rather than build a queue.
+		}
+		last = now
+		return encoder.Encode(frame, func(out capture.EncodedFrame) error {
+			if err := check(); err != nil {
+				return err
+			}
+			if seq == ^uint64(0) {
+				return media.ErrFrame
+			}
+			seq++
+			header, err := media.MarshalHeader(media.Header{Sequence: seq, Width: uint16(out.Width), Height: uint16(out.Height), Length: uint32(len(out.JPEG))})
+			if err != nil {
+				return err
+			}
+			copy(buffer, header[:])
+			copy(buffer[media.HeaderSize:], out.JPEG)
+			message := buffer[:media.HeaderSize+len(out.JPEG)]
+			defer clear(message)
+			writeCtx, stop := context.WithTimeout(sessionCtx, media.WriteTimeout)
+			defer stop()
+			return conn.Write(writeCtx, websocket.MessageBinary, message)
+		})
+	})
+}

@@ -166,7 +166,15 @@ func (h *Hub) run(p *pair) {
 				cancel()
 			default:
 			}
-			runPair(ctx, agent, viewer)
+			// An agent must not capture until the authenticated relay confirms
+			// both role attachments. Stop can cancel this bounded write.
+			start := StartMessage()
+			writeCtx, stop := context.WithTimeout(ctx, WriteTimeout)
+			err := agent.Write(writeCtx, websocket.MessageBinary, start[:])
+			stop()
+			if err == nil && ctx.Err() == nil {
+				runPair(ctx, agent, viewer)
+			}
 			cancel()
 			<-watch
 			return

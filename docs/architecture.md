@@ -39,3 +39,7 @@ Independent of remote desktop sessions. Start with UTF-8 text and URLs, then ima
 ## Open design decisions
 
 Transport and codecs, identity/key lifecycle, signed updater, dependency versions, Windows service/session model, Wayland/X11 support, and exact resource limits require implementation review. Do not publish a production release until acceptance and security gates pass.
+
+## Sprint 3A architecture decision
+
+The approved design direction is DXGI Desktop Duplication, complete JPEG frames, and a separate bounded binary media WSS channel for an isolated view-only prototype. See [Sprint 3A design](remote-desktop-view-only.md) for lifecycle, limits, unresolved protocol details and deployment gates. This decision does not enable media or change the existing presence channel.

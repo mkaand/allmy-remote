@@ -159,7 +159,7 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 	f := newMediaFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	online, offered, approved, captured, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	online, offered, approved, captured, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	consent := make(chan struct{})
 	done := make(chan error, 1)
 	result := make(chan error, 1)

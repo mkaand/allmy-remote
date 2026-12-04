@@ -37,6 +37,7 @@ const (
 	idLight   = 109
 	idAuto    = 110
 	idDark    = 111
+	idPreview = 112
 )
 
 type windowClass struct {
@@ -95,6 +96,8 @@ type nativeUI struct {
 	mu                         sync.Mutex
 	event                      uiEvent
 	appearance                 appearanceUI
+	previewButton              uintptr
+	preview                    *localPreview
 }
 
 var currentUI *nativeUI
@@ -169,6 +172,7 @@ func (u *nativeUI) build() error {
 	u.pair = u.control("BUTTON", "Pair device", button, 36, 320, 424, 42, idPair)
 	u.connect = u.control("BUTTON", "Connect", button, 36, 264, 424, 42, idConnect)
 	u.stop = u.control("BUTTON", "Disconnect", button, 36, 264, 424, 42, idStop)
+	u.previewButton = u.control("BUTTON", "Open Local Preview", button, 22, 370, 452, 36, idPreview)
 	p.preferences = u.control("STATIC", "Preferences", 0, 22, 370, 452, 25, 0)
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
@@ -179,7 +183,7 @@ func (u *nativeUI) build() error {
 	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 557, 220, 36, idUnpair)
 	u.exit = u.control("BUTTON", "Exit", button, 254, 557, 220, 36, idExit)
 	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 605, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, u.previewButton, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -228,9 +232,10 @@ func (u *nativeUI) refresh() {
 	enable(u.pair, !u.busy && !u.hasState)
 	enable(u.connect, !u.busy && paired)
 	enable(u.stop, u.busy && u.cancel != nil && !u.exiting)
-	enable(u.unpair, !u.busy && u.hasState)
+	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
+	enable(u.previewButton, !u.exiting && u.preview == nil)
 	u.repaint()
 }
 
@@ -316,6 +321,7 @@ func (u *nativeUI) pairDevice() {
 }
 
 func (u *nativeUI) stopWork() {
+	u.stopPreview()
 	if u.cancel != nil {
 		u.cancel()
 		u.cancel = nil
@@ -326,6 +332,10 @@ func (u *nativeUI) stopWork() {
 
 func (u *nativeUI) quit() {
 	u.exiting = true
+	u.stopPreview()
+	if u.preview != nil {
+		return
+	}
 	if u.busy {
 		u.stopWork()
 		return
@@ -337,6 +347,8 @@ func (u *nativeUI) command(id int) {
 	switch id {
 	case idOpen:
 		show(u.hwnd, true)
+	case idPreview:
+		u.openPreview()
 	case idPair:
 		u.pairDevice()
 	case idConnect:
@@ -346,7 +358,7 @@ func (u *nativeUI) command(id int) {
 	case idExit:
 		u.quit()
 	case idUnpair:
-		if u.busy || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
+		if u.busy || u.preview != nil || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
 			return
 		}
 		if err := setStartup(false); err != nil {
@@ -441,6 +453,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case wmClose:
+			u.stopPreview()
 			if u.tray && u.appearance.minimize {
 				show(hwnd, false)
 			} else {
@@ -448,6 +461,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case wmSystem:
+			if wparam&0xfff0 == 0xf020 {
+				u.stopPreview()
+			}
 			if wparam&0xfff0 == 0xf020 && u.tray && u.appearance.minimize {
 				show(hwnd, false)
 				return 0
@@ -466,6 +482,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			u.event = uiEvent{}
 			u.mu.Unlock()
 			if e.done {
+				u.stopPreview()
 				u.busy, u.cancel = false, nil
 				if u.exiting {
 					u.quit()
@@ -480,7 +497,12 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.report(e.message)
 			}
 			return 0
+		case 0x0018: // WM_SHOWWINDOW
+			if wparam == 0 {
+				u.stopPreview()
+			}
 		case wmDestroy:
+			u.stopPreview()
 			if u.tray {
 				u.notify(2, "")
 			}
@@ -531,6 +553,12 @@ func runGUI(auto bool) error {
 	u := &nativeUI{path: path, instance: instance, icon: icon, font: font, dpi: int(dpi)}
 	currentUI = u
 	defer func() {
+		if u.preview != nil {
+			u.preview.cancel()
+			<-u.preview.done
+			u.preview.destroy()
+			u.preview = nil
+		}
 		currentUI = nil
 		u.releaseAppearance()
 	}()
@@ -545,7 +573,7 @@ func runGUI(auto bool) error {
 	taskbar, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(wide("TaskbarCreated"))))
 	u.taskbar = uint32(taskbar)
 	// Fixed client layout; system DPI scaling keeps the controls readable.
-	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 675*dpi/96, 0, 0, instance, 0)
+	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 719*dpi/96, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return errors.New("cannot create agent window")
 	}
@@ -573,6 +601,9 @@ func runGUI(auto bool) error {
 			return nil
 		}
 		handled, _, _ := user32.NewProc("IsDialogMessageW").Call(hwnd, uintptr(unsafe.Pointer(&msg)))
+		if u.preview != nil && handled == 0 && u.preview.hwnd != 0 {
+			handled, _, _ = user32.NewProc("IsDialogMessageW").Call(u.preview.hwnd, uintptr(unsafe.Pointer(&msg)))
+		}
 		if handled == 0 {
 			user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
 			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))

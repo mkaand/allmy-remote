@@ -229,7 +229,7 @@ func openEngine(ctx context.Context) (*engine, error) {
 	if e.device == nil || e.immediate == nil {
 		return nil, ErrUnsupported
 	}
-	hr, _, _ = syscall.SyscallN(out1.vt[20], uintptr(unsafe.Pointer(out1)), uintptr(unsafe.Pointer(e.device)), uintptr(unsafe.Pointer(&e.duplication))) // DuplicateOutput
+	hr, _, _ = syscall.SyscallN(out1.vt[22], uintptr(unsafe.Pointer(out1)), uintptr(unsafe.Pointer(e.device)), uintptr(unsafe.Pointer(&e.duplication))) // IDXGIOutput1::DuplicateOutput (19 inherited slots + 3 preceding Output1 methods)
 	if err := hrError("DuplicateOutput", hr); err != nil {
 		return nil, err
 	}
@@ -355,7 +355,7 @@ func pause(ctx context.Context, delay time.Duration) error {
 // RunPrimary is a synchronous, local-only engine entry point for a future
 // explicitly approved interactive capture session. Invoke on a dedicated worker
 // only after local consent, with a visible indicator and lock/session-event
-// cancellation supplied by the caller. No current executable calls this API.
+// cancellation supplied by the caller. The native local preview is its only caller.
 // The consumer must return promptly, must not retain the borrowed frame, and
 // must not access any network or disk. A consumer error ends capture.
 // DXGI access loss or other native errors terminate instead of auto-restarting.

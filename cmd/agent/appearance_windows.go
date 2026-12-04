@@ -298,7 +298,7 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 	disabled := d.State&4 != 0
 	label := readText(d.Window)
 	switch d.ID {
-	case idPair, idConnect:
+	case idPair, idConnect, idPreview:
 		fill, stroke, fg = c.accent, c.accent, c.onAccent
 	case idStop:
 		fg, stroke = c.accent, c.accent
@@ -357,6 +357,8 @@ func (u *nativeUI) layoutAppearance() {
 	move := func(h uintptr, x, y, w, height int) {
 		user32.NewProc("MoveWindow").Call(h, px(x), px(y-offset), px(w), px(height), 1)
 	}
+	move(u.previewButton, 22, 370, 452, 36)
+	offset -= 44
 	move(p.preferences, 22, 370, 452, 25)
 	move(u.startup, 22, 397, 452, 48)
 	move(p.trayToggle, 22, 450, 452, 48)

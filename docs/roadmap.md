@@ -25,3 +25,7 @@ Initial test target is a single Windows 11 x64 host; additional platforms must n
 ## Sprint 3A breakdown
 
 3A.1: approved design direction ([architecture and security](remote-desktop-view-only.md)); documentation only. 3A.2: local native capture prototype. 3A.3: isolated secure media transport. 3A.4: responsive browser viewer. 3A.5: security/performance acceptance. All implementation milestones remain planned until independently verified. 3B authorized input follows view-only acceptance.
+
+## Candidate: dashboard device thumbnails
+
+For review in 3A.4 after secure media transport: responsive device-card thumbnails derived from a locally authorized active view session, with compact layout on mobile, grid layout on desktop, timestamp/status and an explicit unavailable placeholder. Default off outside authorized viewing; no background capture, persistent screenshots or stale offline image retention without separate explicit policy approval. Reuse bounded media rather than additional capture pipelines; enforce authorization, revocation, logout cleanup and reviewed confidentiality design. This is a candidate, not an implemented feature or approval for unattended snapshots.

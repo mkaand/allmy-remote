@@ -115,3 +115,7 @@ The dashboard authenticates with one initial registry snapshot (401 returns to l
 ## Sprint 3A.4.1 adaptive dashboard layout
 
 A single enrolled/listed device fills the dashboard grid and uses a horizontal media/details layout above 720 CSS pixels. At or below 720 CSS pixels it preserves the stacked card. Two or more listed devices use the existing two-column wide / one-column narrow grid. The existing 16:9 image, masked IPs, metrics, controls and single viewer instance are preserved. Chromium and WebKit validate one, two and three synthetic cards at phone, tablet and desktop widths, Light/Dark appearance, breakpoint boundaries, no horizontal overflow, geometry, and no additional idle canvas. An active synthetic viewer is resized without starting another session. No server, schema, media policy or dependency changes. Actual tablet/phone visual acceptance remains a separate check.
+
+## Sprint 3A.4.2a publication
+
+Offline publication unit tests cover release identity, OCI contract, manifest digest and single-platform validation, write-once aliases, public access, stale master, previous sequence rejection and discovery-last retry. Core smoke verifies embedded server identity and all seven disabled media endpoints. Master-only artifact exports the tested image; publication loads and verifies its image ID and registry manifest before publishing discovery. Actual public registry and digest acceptance requires the master job; no host installation in this phase. See [release publication](release-publication.md).

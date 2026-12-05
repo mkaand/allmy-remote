@@ -131,3 +131,7 @@ An explicitly constructed loopback TLS test harness can now use the real applica
 ### Responsive viewer and dashboard (Sprint 3A.4)
 
 The dashboard uses one authorized device-list request for initial session validation and registry rendering instead of sequential session/list calls. Unchanged snapshots retain their state; hidden pages do not poll. Embedded public static assets use content-derived ETags and private revalidation; HTML, credentials and API responses remain no-store. Desktop cards use two columns on desktop and one on mobile, colored utilization bars, and a view-only 16:9 area. The isolated viewer uses one bounded JPEG canvas and binary ACK, expandable without another stream; idle cards contain only placeholders. The native Local Preview is now under Diagnostics. Production media remains disabled. Browser CI measures authenticated reload readiness and transferred bytes, and tests a synthetic WSS peer in Chromium and WebKit. Real-device, production-network, E2EE and security acceptance remain 3A.5 gates.
+
+### Verified server preview publication
+
+Master CI can publish the exact tested linux/amd64 server image to GHCR with independent server version, source revision and immutable digest. The public discovery tag is updated only after identity and public-access checks. See [release publication](docs/release-publication.md). The VPS updater and production migration remain separate approval gates; media access remains disabled.

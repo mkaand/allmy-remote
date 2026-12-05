@@ -73,8 +73,14 @@ jobs:
         run: |
           npx --no-install playwright install --with-deps chromium webkit
           npm test
+      - name: Publication contract tests
+        run: python3 -m unittest discover -s tests -p test_publication.py -v
       - name: Container build
-        run: docker build -t allmy-remote:ci .
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg RELEASE_VERSION="0.2.0-preview.$GITHUB_RUN_NUMBER" \
+            --build-arg RELEASE_REVISION="$GITHUB_SHA" \
+            --build-arg RELEASE_SEQUENCE="$GITHUB_RUN_NUMBER" -t allmy-remote:ci .
       - name: Container smoke test
         run: |
           set -eu
@@ -83,6 +89,7 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health | grep -F '"status":"ok"'
           curl --fail --silent --show-error http://127.0.0.1:18080/ready | grep -F '"status":"ready"'
           curl --fail --silent --show-error http://127.0.0.1:18080/ | grep -F 'Development preview'
+          python3 scripts/verify_release.py allmy-remote:ci http://127.0.0.1:18080
           curl --fail --silent --show-error http://127.0.0.1:18080/app.js > /tmp/allmy-web.js
           test -s /tmp/allmy-web.js
           docker stop -t 10 allmy-remote-ci
@@ -91,6 +98,26 @@ jobs:
         run: |
           docker tag allmy-remote:ci allmy-remote:preview
           python3 tests/preview_persistence.py
+      - name: Export tested server image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/server-image"
+          docker image inspect --format '{{.Id}}' allmy-remote:ci > "$RUNNER_TEMP/server-image/image-id.txt"
+          docker save -o "$RUNNER_TEMP/server-image/server.tar" allmy-remote:ci
+          cd "$RUNNER_TEMP/server-image"
+          sha256sum server.tar image-id.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        with:
+          name: allmy-remote-tested-server
+          path: |
+            ${{ runner.temp }}/server-image/server.tar
+            ${{ runner.temp }}/server-image/image-id.txt
+            ${{ runner.temp }}/server-image/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   windows-agent:
     name: Windows agent checks
@@ -129,3 +156,36 @@ jobs:
             allmy-remote.exe
           if-no-files-found: error
           retention-days: 7
+
+  publish-preview:
+    name: Publish verified GHCR preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [core, windows-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    concurrency:
+      group: allmy-remote-ghcr-preview
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Load exact tested server image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tested-server"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-remote-tested-server --dir "$RUNNER_TEMP/tested-server"
+          cd "$RUNNER_TEMP/tested-server"
+          sha256sum -c SHA256SUMS
+          docker load -i server.tar
+          test "$(docker image inspect --format '{{.Id}}' allmy-remote:ci)" = "$(cat image-id.txt)"
+      - name: Publish verified image, discovery last
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_preview.py

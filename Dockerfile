@@ -13,7 +13,10 @@ RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web /src/internal/core/static/app.js ./internal/core/static/app.js
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/allmy-remote ./cmd/server
+ARG RELEASE_VERSION=development
+ARG RELEASE_REVISION=unknown
+ARG RELEASE_SEQUENCE=0
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/mkaand/allmy-remote/internal/core.releaseVersion=${RELEASE_VERSION} -X github.com/mkaand/allmy-remote/internal/core.releaseRevision=${RELEASE_REVISION} -X github.com/mkaand/allmy-remote/internal/core.releaseSequence=${RELEASE_SEQUENCE}" -o /out/allmy-remote ./cmd/server
 
 # The volume root may be created with Docker's default permissions.
 # Seed a private child directory: COPY preserves child metadata, not the
@@ -22,6 +25,14 @@ RUN mkdir -m 0755 /out/data && mkdir -m 0700 /out/data/state && \
     touch /out/data/state/.volume-init && chmod 0600 /out/data/state/.volume-init
 
 FROM scratch
+ARG RELEASE_VERSION=development
+ARG RELEASE_REVISION=unknown
+ARG RELEASE_SEQUENCE=0
+LABEL org.opencontainers.image.source="https://github.com/mkaand/allmy-remote" \
+      org.opencontainers.image.version="${RELEASE_VERSION}" \
+      org.opencontainers.image.revision="${RELEASE_REVISION}" \
+      io.allmy.remote.release.sequence="${RELEASE_SEQUENCE}" \
+      io.allmy.remote.schema="4"
 COPY --from=build /out/allmy-remote /allmy-remote
 COPY --from=build --chown=65532:65532 /out/data/ /data/
 USER 65532:65532

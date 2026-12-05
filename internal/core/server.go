@@ -39,6 +39,7 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 	} {
 		mux.HandleFunc("GET "+route, staticAsset(static, filename))
 	}
+	mux.HandleFunc("GET /api/v1/version", versionResponse)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		status(w, http.StatusOK, "ok")
 	})

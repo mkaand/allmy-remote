@@ -137,3 +137,19 @@ footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 .remote-expanded { position: fixed; inset: 0; z-index: 20; background: var(--bg); padding: clamp(.6rem,2vw,1.5rem); display: flex; flex-direction: column; justify-content: center; }
 .remote-expanded .remote-screen { max-height: 80vh; width: 100%; }
 .remote-expanded .remote-screen canvas { max-height: 80vh; }
+
+/* A lone card should use the full available grid width. Keep the original
+   stacked card on phones; wide cards put the existing controls beside media.
+   No duplicate viewer, canvas, device state or network request. */
+.device-visual, .device-details { min-width: 0; }
+.device-grid > .device:only-child { grid-column: 1 / -1; }
+@media (min-width: 721px) {
+  .device-grid > .device:only-child .device-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: clamp(.85rem, 2vw, 1.5rem);
+    align-items: start;
+  }
+  .device-grid > .device:only-child .device-details .metrics { margin-top: 0; }
+  .device-grid > .device:only-child .remote-view:not(.remote-expanded) { margin-top: 0; }
+}

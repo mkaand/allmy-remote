@@ -193,11 +193,16 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(await card.locator("progress").count(), 0);
     assert.equal(await card.locator(".metric-unavailable").count(), 3);
     // Presentation-only synthetic sample; backend telemetry is tested separately in Go.
+    let syntheticCount = 1;
     await page.route("**/api/v1/devices", async route => {
       const response = await route.fetch();
       const devices = await response.json();
-      await route.fulfill({response, json: devices.map(d => ({...d, status: "online",
-        metrics: {cpu_percent: 0, ram_percent: 32, disk_percent: 100}}))});
+      const online = devices.map(d => ({...d, status: "online",
+        metrics: {cpu_percent: 0, ram_percent: 32, disk_percent: 100}}));
+      const copies = Array.from({length: syntheticCount - 1}, (_, i) => ({
+        ...online[0], id: "layout-fixture-" + i, name: "Layout fixture " + (i + 2)
+      }));
+      await route.fulfill({response, json: [...online, ...copies]});
     });
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await card.getByText("online", { exact: true }).waitFor();
@@ -207,15 +212,58 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       assert.equal(await bar.getAttribute("value"), value);
       assert.equal(await bar.getAttribute("max"), "100");
     }
+    // Exercise the exact 720/721 breakpoint, common tablet portrait and
+    // landscape widths, desktop and both theme palettes. No screenshot
+    // service or additional dependency is needed.
     for (const theme of ["light", "dark"]) {
       await page.emulateMedia({colorScheme: theme});
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
-      for (const width of [320, 390, 1280]) {
+      for (const width of [320, 390, 720, 721, 768, 834, 1024, 1280]) {
         await page.setViewportSize({width, height: 844});
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "telemetry overflow");
         assert.ok(await card.locator("progress").evaluateAll(bars => bars.every(b => b.getBoundingClientRect().width > 0 && b.getBoundingClientRect().height > 0)));
+        const layout = await card.evaluate(node => {
+          const rect = selector => {
+            const r = node.querySelector(selector).getBoundingClientRect();
+            return {left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height};
+          };
+          return {card:node.getBoundingClientRect().width, grid:node.parentElement.getBoundingClientRect().width,
+            visual:rect(".desktop-placeholder"), details:rect(".device-details")};
+        });
+        assert.ok(Math.abs(layout.card - layout.grid) < 2, "single card must fill grid");
+        assert.ok(Math.abs(layout.visual.width / layout.visual.height - 16 / 9) < .03, "16:9 preview");
+        if (width > 720) {
+          assert.ok(layout.details.left >= layout.visual.right && Math.abs(layout.details.top-layout.visual.top) < 2, "single wide card should be horizontal");
+        } else {
+          assert.ok(layout.details.top >= layout.visual.bottom - 1 && Math.abs(layout.details.left-layout.visual.left) < 2, "single narrow card should be stacked");
+        }
+        assert.equal(await card.locator("canvas").count(), 0, "no idle canvas");
       }
     }
+    for (const count of [2,3]) {
+      syntheticCount = count;
+      await page.getByRole("button", {name:"Refresh",exact:true}).click();
+      await page.waitForFunction(n=>document.querySelectorAll(".device-grid > .device").length===n,count);
+      for (const width of [390, 720, 721, 768, 1024, 1280]) {
+        await page.setViewportSize({width,height:844});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"multi-device overflow");
+        const boxes = await page.locator(".device-grid > .device").evaluateAll(cards=>cards.map(node=>{
+          const a=node.getBoundingClientRect(), v=node.querySelector(".desktop-placeholder").getBoundingClientRect(), d=node.querySelector(".device-details").getBoundingClientRect();
+          return {left:a.left,right:a.right,top:a.top,bottom:a.bottom,visualBottom:v.bottom,detailsTop:d.top};
+        }));
+        assert.ok(boxes.every(b=>b.detailsTop>=b.visualBottom-1),"multiple cards remain stacked internally");
+        if (width > 720) {
+          assert.ok(Math.abs(boxes[0].top-boxes[1].top)<2 && boxes[1].left>=boxes[0].right,"two-column grid");
+          if (count===3) assert.ok(boxes[2].top>=boxes[0].bottom-1 && Math.abs(boxes[2].left-boxes[0].left)<2,"third card starts next row");
+        } else {
+          assert.ok(boxes.slice(1).every((b,i)=>b.top>=boxes[i].bottom-1 && Math.abs(b.left-boxes[0].left)<2),"one-column grid");
+        }
+      }
+    }
+    syntheticCount = 1;
+    await page.getByRole("button", {name:"Refresh",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelectorAll(".device-grid > .device").length===1);
+    console.log("DASHBOARD_LAYOUT " + engine + " PASS: 1/2/3 devices, phone/tablet/desktop, Light/Dark, 16:9, no overflow");
     await page.unroute("**/api/v1/devices");
     // Real browser JPEG decode and binary ACK against a synthetic WSS peer.
     // No desktop capture, real device or production media enablement.
@@ -248,6 +296,10 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await card.getByRole("button", {name:"Desktop"}).click();
     await card.getByText("Live · View only", {exact:true}).waitFor();
     await page.waitForFunction(()=>document.querySelector("canvas")?.width===32);
+    await page.setViewportSize({width:834,height:1194});
+    assert.equal(await card.locator("canvas").count(),1,"tablet resize must retain one canvas");
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await card.locator("canvas").count(),1,"phone resize must retain one canvas");
     await card.getByRole("button",{name:"Expand",exact:true}).click();
     assert.equal(await page.locator(".remote-expanded").count(),1);
     await page.getByRole("button",{name:"Reduce",exact:true}).click();

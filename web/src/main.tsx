@@ -102,43 +102,49 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
       <span className={"status " + device.status}><span aria-hidden="true" className="dot" />{device.status}</span>
     </div>
     <p className="last-seen">Last seen: {lastSeen}</p>
-    {viewing && device.status === "online" && device.media_available ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
-    {device.status !== "revoked" && <><dl className="metrics">
-      <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />
-      <Metric label="RAM" kind="ram" value={device.status === "online" ? device.metrics?.ram_percent : undefined} />
-      <Metric label="Disk" kind="disk" value={device.status === "online" ? device.metrics?.disk_percent : undefined} />
-    </dl>
-    <p className="small metric-note">Host utilization · System drive · Remote access pending</p>
-    <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
-    <div className="actions">
-      <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Isolated view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
-      <button disabled title="Planned">Terminal</button>
+    <div className="device-body">
+      <div className="device-visual">
+        {viewing && device.status === "online" && device.media_available ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
+      </div>
+      <div className="device-details">
+        {device.status !== "revoked" && <><dl className="metrics">
+          <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />
+          <Metric label="RAM" kind="ram" value={device.status === "online" ? device.metrics?.ram_percent : undefined} />
+          <Metric label="Disk" kind="disk" value={device.status === "online" ? device.metrics?.disk_percent : undefined} />
+        </dl>
+        <p className="small metric-note">Host utilization · System drive · Remote access pending</p>
+        <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
+        <div className="actions">
+          <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Isolated view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
+          <button disabled title="Planned">Terminal</button>
+        </div>
+        </>}
+        {device.status !== "revoked" && (editing ?
+          <form className="device-editor" onSubmit={save}>
+            <label>Device name<input required maxLength={96} value={draftName} onChange={e => setDraftName(e.target.value)} disabled={busy} /></label>
+            <fieldset disabled={busy}><legend>Device icon</legend>
+              <div className="icon-options">{iconOptions.map(([value, label]) =>
+                <label className="icon-option" key={value}>
+                  <input type="radio" name={"icon-" + device.id} value={value} checked={draftIcon === value} onChange={() => setDraftIcon(value)} />
+                  <DeviceIcon value={value} platform={device.platform} /><span>{label}</span>
+                </label>
+              )}</div>
+            </fieldset>
+            <div className="actions"><button className="primary" type="submit" disabled={busy || !draftName.trim() || new TextEncoder().encode(draftName.trim()).length > 96}>Save changes</button>
+              <button type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel edit</button></div>
+          </form> :
+          <button className="quiet" disabled={busy || confirm} onClick={() => { setDraftName(device.name); setDraftIcon(device.icon); setEditing(true); }}>Edit device</button>)}
+        {device.status !== "revoked" ? (confirm ?
+          <div className="confirm"><p>Revoke this device and disconnect it?</p>
+            <button className="danger" disabled={busy} onClick={() => { setConfirm(false); onRevoke(device.id); }}>Confirm revoke</button>
+            <button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button></div> :
+          <button className="quiet" disabled={busy || editing} onClick={() => setConfirm(true)}>Revoke device</button>) : confirmDelete ?
+          <div className="confirm"><p>Permanently delete this revoked device? Its old credential will remain unusable.</p>
+            <button className="danger" disabled={busy} onClick={() => { setConfirmDelete(false); onDelete(device.id); }}>Confirm delete</button>
+            <button disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button></div> :
+          <button className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete device</button>}
+      </div>
     </div>
-    </>}
-    {device.status !== "revoked" && (editing ?
-      <form className="device-editor" onSubmit={save}>
-        <label>Device name<input required maxLength={96} value={draftName} onChange={e => setDraftName(e.target.value)} disabled={busy} /></label>
-        <fieldset disabled={busy}><legend>Device icon</legend>
-          <div className="icon-options">{iconOptions.map(([value, label]) =>
-            <label className="icon-option" key={value}>
-              <input type="radio" name={"icon-" + device.id} value={value} checked={draftIcon === value} onChange={() => setDraftIcon(value)} />
-              <DeviceIcon value={value} platform={device.platform} /><span>{label}</span>
-            </label>
-          )}</div>
-        </fieldset>
-        <div className="actions"><button className="primary" type="submit" disabled={busy || !draftName.trim() || new TextEncoder().encode(draftName.trim()).length > 96}>Save changes</button>
-          <button type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel edit</button></div>
-      </form> :
-      <button className="quiet" disabled={busy || confirm} onClick={() => { setDraftName(device.name); setDraftIcon(device.icon); setEditing(true); }}>Edit device</button>)}
-    {device.status !== "revoked" ? (confirm ?
-      <div className="confirm"><p>Revoke this device and disconnect it?</p>
-        <button className="danger" disabled={busy} onClick={() => { setConfirm(false); onRevoke(device.id); }}>Confirm revoke</button>
-        <button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button></div> :
-      <button className="quiet" disabled={busy || editing} onClick={() => setConfirm(true)}>Revoke device</button>) : confirmDelete ?
-      <div className="confirm"><p>Permanently delete this revoked device? Its old credential will remain unusable.</p>
-        <button className="danger" disabled={busy} onClick={() => { setConfirmDelete(false); onDelete(device.id); }}>Confirm delete</button>
-        <button disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button></div> :
-      <button className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete device</button>}
   </article>;
 }
 

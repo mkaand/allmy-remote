@@ -1,4 +1,5 @@
 """Offline updater state-machine and security-contract tests."""
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -201,6 +202,84 @@ class UpdaterTests(unittest.TestCase):
         obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
         with self.assertRaisesRegex(RuntimeError, "schema"):
             u.image_release(obj, release["digest"], release["image_id"])
+
+
+class ComposeRegressionTests(unittest.TestCase):
+    """Replay the complete, nonsecret JSON emitted by CI #69, Compose 2.38.2."""
+
+    def setUp(self):
+        fixture = Path(__file__).resolve().parent / "fixtures" / "compose-2.38.2-ci69.json"
+        self.cfg = json.loads(fixture.read_text())
+        self.selected = self.cfg["services"]["server"]["image"]
+
+    def contract(self, cfg=None, selected=None):
+        return u.compose_contract(self.cfg if cfg is None else cfg, u.PROJECT,
+                                  u.PORT, u.VOLUME, self.selected if selected is None else selected)
+
+    def test_exact_ci69_fixture(self):
+        self.assertEqual(self.cfg["networks"]["default"]["ipam"], {})
+        self.assertEqual(len(self.contract()), 64)
+
+    def test_safe_serialization_equivalence(self):
+        expected = self.contract()
+        for null_fields in (False, True):
+            for empty_ipam in (False, True):
+                with self.subTest(null_fields=null_fields, empty_ipam=empty_ipam):
+                    cfg = copy.deepcopy(self.cfg)
+                    if not null_fields:
+                        for key in ("command", "entrypoint"):
+                            cfg["services"]["server"].pop(key)
+                    if not empty_ipam:
+                        cfg["networks"]["default"].pop("ipam")
+                    self.assertEqual(self.contract(cfg), expected)
+
+    def test_only_image_is_ignored_for_release_fingerprint(self):
+        cfg = copy.deepcopy(self.cfg)
+        other = u.IMAGE + "@sha256:" + "b" * 64
+        cfg["services"]["server"]["image"] = other
+        self.assertEqual(self.contract(cfg, other), self.contract())
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+        cfg["services"]["server"]["environment"]["ALLMY_ORIGIN"] = "https://changed.invalid"
+        self.assertNotEqual(self.contract(cfg, other), self.contract())
+
+    def test_real_fixture_rejects_unsafe_changes(self):
+        mutations = (
+            ("network name", lambda c: c["networks"]["default"].update(name="wrong")),
+            ("network external", lambda c: c["networks"]["default"].update(external=False)),
+            ("network external integer", lambda c: c["networks"]["default"].update(external=1)),
+            ("network ipam subnet", lambda c: c["networks"]["default"].update(ipam={"config": [{"subnet": "192.0.2.0/24"}]})),
+            ("network ipam driver", lambda c: c["networks"]["default"].update(ipam={"driver": "default"})),
+            ("network ipam null", lambda c: c["networks"]["default"].update(ipam=None)),
+            ("network ipam list", lambda c: c["networks"]["default"].update(ipam=[])),
+            ("network driver", lambda c: c["networks"]["default"].update(driver="bridge")),
+            ("network static IP", lambda c: c["services"]["server"]["networks"].update(default={"ipv4_address": "192.0.2.2"})),
+            ("second network", lambda c: c["networks"].update(other={"name": "other", "external": True})),
+            ("command empty", lambda c: c["services"]["server"].update(command=[])),
+            ("command override", lambda c: c["services"]["server"].update(command=["init-admin"])),
+            ("entrypoint empty", lambda c: c["services"]["server"].update(entrypoint=[])),
+            ("entrypoint override", lambda c: c["services"]["server"].update(entrypoint=["/bin/sh"])),
+            ("public bind", lambda c: c["services"]["server"]["ports"][0].update(host_ip="0.0.0.0")),
+            ("extra volume", lambda c: c["services"]["server"]["volumes"].append({"type": "bind", "source": "/", "target": "/host"})),
+            ("volume external", lambda c: c["volumes"]["preview-data"].update(external=False)),
+            ("volume name", lambda c: c["volumes"]["preview-data"].update(name="wrong")),
+            ("privileged", lambda c: c["services"]["server"].update(privileged=True)),
+            ("root user", lambda c: c["services"]["server"].update(user="0:0")),
+            ("writable rootfs", lambda c: c["services"]["server"].update(read_only=False)),
+            ("capability", lambda c: c["services"]["server"].update(cap_add=["SYS_ADMIN"])),
+            ("security options", lambda c: c["services"]["server"].update(security_opt=[])),
+            ("restart", lambda c: c["services"]["server"].update(restart="no")),
+            ("memory", lambda c: c["services"]["server"].update(mem_limit="536870912")),
+            ("pids", lambda c: c["services"]["server"].update(pids_limit=128)),
+            ("build", lambda c: c["services"]["server"].update(build={"context": "."})),
+            ("environment", lambda c: c["services"]["server"]["environment"].update(UNEXPECTED="value")),
+        )
+        for name, mutate in mutations:
+            with self.subTest(name=name):
+                cfg = copy.deepcopy(self.cfg)
+                mutate(cfg)
+                with self.assertRaises(RuntimeError):
+                    self.contract(cfg)
 
 
 if __name__ == "__main__":

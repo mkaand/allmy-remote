@@ -123,3 +123,5 @@ Offline publication unit tests cover release identity, OCI contract, manifest di
 ## Sprint 3A.4.2b automatic updater
 
 Offline tests cover no-update and check-only, successful journaled update, apply/verify failure, rejected digest and sequence replay, interrupted and committed transactions, failed recovery, changed schema and configuration drift, manifest/image identity. The Compose CLI test validates the actual normalized JSON and rejects unsafe port, volume, network, privilege, build, restart, mount and environment changes. Host sandbox, actual read-only WAL, real container identity, actual update and rollback/recovery remain separate isolated VPS acceptance gates. No automatic backup/restore or migration. See [automatic updater](automatic-updater.md).
+
+The full nonsecret normalized Compose 2.38.2 JSON from CI #69 is retained in tests/fixtures/compose-2.38.2-ci69.json. Regression tests replay it directly, check inherited null fields and empty IPAM equivalence, verify image-only fingerprint invariance and reject 28 unsafe mutations. The real CLI contract independently exercises 20 rejected drift cases. No production configuration is included.

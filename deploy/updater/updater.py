@@ -257,7 +257,15 @@ def compose_contract(cfg, project, port, volume, selected):
     volumes = cfg.get("volumes", {})
     require(set(volumes) == {"preview-data"} and volumes["preview-data"] == {"name": volume, "external": True}, "Existing external volume required")
     networks = cfg.get("networks", {})
-    require(set(networks) == {"default"} and networks["default"] == {"name": project + "_default", "external": True}, "Existing external network required")
+    require(set(networks) == {"default"}, "Existing external network required")
+    network = networks["default"]
+    # Compose 2.38.2 serializes an external network with an empty IPAM
+    # mapping. Only that no-op representation (or omission) is equivalent.
+    require(isinstance(network, dict)
+            and set(network) <= {"name", "external", "ipam"}
+            and network.get("name") == project + "_default"
+            and network.get("external") is True
+            and network.get("ipam", {}) == {}, "Existing external network required")
     require(set(s.get("networks", {})) == {"default"}, "Unexpected service network")
     require(s["networks"]["default"] in ({}, None), "Unexpected service network options")
     env = s.get("environment", {})
@@ -271,6 +279,7 @@ def compose_contract(cfg, project, port, volume, selected):
     # versions, only after rejecting every non-null override above.
     for key in ("command", "entrypoint"):
         normalized["services"]["server"].pop(key, None)
+    normalized["networks"]["default"].pop("ipam", None)
     return fingerprint(normalized)
 
 

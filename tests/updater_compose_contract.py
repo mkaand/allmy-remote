@@ -44,6 +44,13 @@ with tempfile.TemporaryDirectory() as name:
             else:
                 service.pop(key, None)
         assert u.compose_contract(changed, u.PROJECT, u.PORT, u.VOLUME, first) == value
+    for inherited in (False, True):
+        changed = copy.deepcopy(cfg)
+        if inherited:
+            changed["networks"]["default"]["ipam"] = {}
+        else:
+            changed["networks"]["default"].pop("ipam", None)
+        assert u.compose_contract(changed, u.PROJECT, u.PORT, u.VOLUME, first) == value
     assert value == u.compose_contract(render(second), u.PROJECT, u.PORT, u.VOLUME, second)
     for name, change in (
         ("port", lambda c: c["services"]["server"]["ports"][0].update(host_ip="0.0.0.0")),
@@ -51,6 +58,12 @@ with tempfile.TemporaryDirectory() as name:
         ("privilege", lambda c: c["services"]["server"].update(privileged=True)),
         ("build", lambda c: c["services"]["server"].update(build={"context": "."})),
         ("network", lambda c: c["networks"]["default"].update(name="wrong")),
+        ("network external false", lambda c: c["networks"]["default"].update(external=False)),
+        ("network ipam config", lambda c: c["networks"]["default"].update(ipam={"config": [{"subnet": "192.0.2.0/24"}]})),
+        ("network ipam driver", lambda c: c["networks"]["default"].update(ipam={"driver": "default"})),
+        ("network ipam null", lambda c: c["networks"]["default"].update(ipam=None)),
+        ("network driver", lambda c: c["networks"]["default"].update(driver="bridge")),
+        ("network attach options", lambda c: c["services"]["server"]["networks"].update(default={"ipv4_address": "192.0.2.2"})),
         ("restart", lambda c: c["services"]["server"].update(restart="no")),
         ("mount", lambda c: c["services"]["server"]["volumes"].append({"type": "bind", "source": "/", "target": "/host"})),
         ("environment", lambda c: c["services"]["server"]["environment"].update(UNEXPECTED="value")),
@@ -72,4 +85,4 @@ with tempfile.TemporaryDirectory() as name:
     changed = copy.deepcopy(cfg)
     changed["services"]["server"]["environment"]["ALLMY_ORIGIN"] = "https://changed.invalid"
     assert u.compose_contract(changed, u.PROJECT, u.PORT, u.VOLUME, first) != value
-    print("UPDATER_COMPOSE_CONTRACT PASS: real Compose JSON, stable image-only fingerprint, fourteen rejected drift fixtures, inherited null equivalence")
+    print("UPDATER_COMPOSE_CONTRACT PASS: real Compose JSON, stable image-only fingerprint, twenty rejected drift fixtures, inherited null and empty IPAM equivalence")

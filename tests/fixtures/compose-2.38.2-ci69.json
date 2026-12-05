@@ -1,0 +1,67 @@
+{
+  "name": "allmy-remote-preview",
+  "networks": {
+    "default": {
+      "external": true,
+      "ipam": {},
+      "name": "allmy-remote-preview_default"
+    }
+  },
+  "services": {
+    "server": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "ALLMY_DATA_DIR": "/data/state",
+        "ALLMY_ORIGIN": "https://example.invalid"
+      },
+      "image": "ghcr.io/mkaand/allmy-remote@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      },
+      "mem_limit": "268435456",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 64,
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "18081",
+          "target": 8080
+        }
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "15s",
+      "user": "65532:65532",
+      "volumes": [
+        {
+          "source": "preview-data",
+          "target": "/data",
+          "type": "volume",
+          "volume": {}
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "preview-data": {
+      "external": true,
+      "name": "allmy-remote-preview_preview-data"
+    }
+  }
+}

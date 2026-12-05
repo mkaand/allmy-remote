@@ -235,8 +235,13 @@ def compose_contract(cfg, project, port, volume, selected):
     require(set(cfg["services"]) == {"server"}, "Unexpected Compose services")
     s = cfg["services"]["server"]
     allowed = {"image", "user", "read_only", "cap_drop", "security_opt", "pids_limit", "mem_limit", "stop_grace_period",
-               "restart", "logging", "environment", "ports", "volumes", "networks", "pull_policy"}
+               "restart", "logging", "environment", "ports", "volumes", "networks", "pull_policy",
+               "command", "entrypoint"}
     require(set(s) <= allowed, "Unexpected Compose service options")
+    # Compose-go serializes inherited command/entrypoint as JSON null even
+    # when absent from YAML. [] is an explicit override, NOT inheritance.
+    require(s.get("command") is None and s.get("entrypoint") is None,
+            "Compose command or entrypoint override forbidden")
     require(s.get("image") == selected and s.get("user") == "65532:65532", "Compose image or user mismatch")
     require(s.get("read_only") is True and s.get("cap_drop") == ["ALL"] and privilege(s.get("security_opt")), "Unsafe Compose hardening")
     require(int(s.get("mem_limit", 0)) == 268435456 and int(s.get("pids_limit", 0)) == 64, "Compose limits mismatch")
@@ -262,6 +267,10 @@ def compose_contract(cfg, project, port, volume, selected):
     require(env.get("ALLMY_LISTEN", "0.0.0.0:8080") == "0.0.0.0:8080" and env.get("ALLMY_ALLOW_NON_LOOPBACK", "true") == "true", "Listener drift")
     normalized = json.loads(canonical(cfg))
     normalized["services"]["server"]["image"] = "<accepted-image>"
+    # Treat absent and explicitly inherited null fields identically across CLI
+    # versions, only after rejecting every non-null override above.
+    for key in ("command", "entrypoint"):
+        normalized["services"]["server"].pop(key, None)
     return fingerprint(normalized)
 
 

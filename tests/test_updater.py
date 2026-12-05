@@ -29,6 +29,8 @@ class FakeRuntime:
         self.bad_schema = False
         self.fail_after_apply = False
         self.discovery_changes = False
+        self.fail_cleanup = False
+        self.removed = []
         self.first = True
 
     def verify(self, value, **kwargs):
@@ -50,6 +52,14 @@ class FakeRuntime:
     def candidate(self, discovered):
         self.events.append(("pull",))
         return self.next
+
+    def remove_retired(self, active, retired):
+        assert not self.store.journal.exists()
+        assert self.store.current()["current"] == active == self.running
+        assert active["digest"] != retired["digest"]
+        if self.fail_cleanup:
+            raise RuntimeError("Test cleanup conflict")
+        self.removed.append(retired["sequence"])
 
     def db(self, **kwargs):
         self.events.append(("db",))
@@ -100,6 +110,51 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(u.update(self.store, self.runtime), "NO_UPDATE")
         self.assertEqual([x for x in self.runtime.events if x[0] == "apply"], [("apply", 69)])
 
+    def test_cleanup_after_commit_and_no_update(self):
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.runtime.removed, [67])
+        self.assertFalse(self.store.cleanup.exists())
+        self.assertEqual(u.update(self.store, self.runtime), "NO_UPDATE")
+        self.assertEqual(self.runtime.removed, [67])
+
+    def test_cleanup_after_rollback(self):
+        self.runtime.fail_verify = True
+        self.assertEqual(u.update(self.store, self.runtime), "ROLLED_BACK")
+        self.assertEqual(self.runtime.removed, [69])
+        self.assertFalse(self.store.cleanup.exists())
+        self.assertEqual(u.update(self.store, self.runtime), "REJECTED_DIGEST")
+
+    def test_cleanup_failure_retries_without_rollback(self):
+        self.runtime.fail_cleanup = True
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.store.pending_cleanup(), [self.old])
+        self.assertEqual(self.runtime.running, self.new)
+        before = self.store.cleanup.read_bytes()
+        self.assertEqual(u.update(self.store, self.runtime, True), "NO_UPDATE")
+        self.assertEqual(self.store.cleanup.read_bytes(), before)
+        self.runtime.fail_cleanup = False
+        self.assertEqual(u.update(self.store, self.runtime), "NO_UPDATE")
+        self.assertEqual(self.runtime.removed, [67])
+        self.assertFalse(self.store.cleanup.exists())
+
+    def test_cleanup_never_runs_with_failed_recovery(self):
+        self.runtime.fail_after_apply = True
+        with self.assertRaisesRegex(RuntimeError, "SQLite schema"):
+            u.update(self.store, self.runtime)
+        self.assertTrue(self.store.journal.exists())
+        self.assertEqual(self.runtime.removed, [])
+
+    def test_cleanup_queue_survives_preflight_failure(self):
+        self.runtime.discovery_changes = True
+        with self.assertRaisesRegex(RuntimeError, "Preview changed"):
+            u.update(self.store, self.runtime)
+        self.assertEqual(self.store.pending_cleanup(), [self.new])
+        self.assertEqual(self.runtime.removed, [])
+        self.runtime.discovery_changes = False
+        self.runtime.next = self.old
+        self.assertEqual(u.update(self.store, self.runtime), "NO_UPDATE")
+        self.assertEqual(self.runtime.removed, [69])
+
     def test_apply_failure_rolls_back_and_rejects(self):
         self.runtime.fail_apply = True
         self.assertEqual(u.update(self.store, self.runtime), "ROLLED_BACK")
@@ -130,6 +185,7 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(u.update(self.store, self.runtime), "RECOVERED")
         self.assertEqual(self.runtime.running, self.old)
         self.assertFalse(self.store.journal.exists())
+        self.assertEqual(self.runtime.removed, [69])
 
     def test_committed_transaction_finishes_without_restart(self):
         u.atomic_json(self.store.journal, {"previous_state": self.state, "candidate": self.new})
@@ -138,6 +194,7 @@ class UpdaterTests(unittest.TestCase):
         self.runtime.running = self.new
         self.assertEqual(u.update(self.store, self.runtime), "RECOVERED")
         self.assertEqual(self.runtime.events, [("verify", 69)])
+        self.assertEqual(self.runtime.removed, [67])
 
     def test_failed_recovery_retains_journal(self):
         u.atomic_json(self.store.journal, {"previous_state": self.state, "candidate": self.new})
@@ -329,6 +386,89 @@ class DockerIdentityTests(unittest.TestCase):
             u.validate_release(legacy)
         with self.assertRaises(RuntimeError):
             u.validate_release(dict(value, image_store="unknown"))
+
+
+class RetentionDockerTests(unittest.TestCase):
+    """Exercise the actual deletion guard with modeled daemon responses."""
+
+    def exercise(self, kind="classic", change=None):
+        fixture = DockerIdentityTests()
+        retired, obj, _ = fixture.fixture(71, kind)
+        active, _, _ = fixture.fixture(67, kind)
+        obj["RepoTags"] = []
+        cid = "c" * 64
+        container = {"Id": cid, "Image": active["local_image_id"],
+                     "Config": {"Image": u.ref(active)}}
+        change = change or ""
+        if change == "tag":
+            obj["RepoTags"] = ["other:keep"]
+        if change == "alias":
+            obj["RepoDigests"].append("other/repo@" + retired["digest"])
+        if change == "used":
+            container["Image"] = retired["local_image_id"]
+        if change == "reference":
+            container["Config"]["Image"] = u.ref(retired)
+        if change == "identity":
+            obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = u.Store(Path(tmp))
+            u.atomic_json(store.state, {"current": active, "previous": None})
+            store.select(active)
+            runtime = u.Runtime(store, {"compose_fingerprint": "a" * 64,
+                                        "volume_mountpoint": "/unused"})
+            commands = []
+            removed = False
+            def run(args, timeout=60):
+                nonlocal removed
+                commands.append(args)
+                if args == ["image", "inspect", u.ref(retired)]:
+                    if change in ("absent", "inspect_error"):
+                        raise RuntimeError("inspect unavailable")
+                    return json.dumps([obj])
+                if args == ["image", "ls", "--all", "--quiet", "--no-trunc"]:
+                    return active["local_image_id"] + ("\n" + retired["local_image_id"] if not removed and change != "absent" else "")
+                if args == ["ps", "--all", "--quiet", "--no-trunc"]:
+                    return cid
+                if args == ["container", "inspect", cid]:
+                    return json.dumps([container])
+                if args == ["image", "rm", "--no-prune", u.ref(retired)]:
+                    removed = True
+                    return ""
+                raise AssertionError("Unexpected command " + repr(args))
+            runtime.run = run
+            runtime.store_kind = lambda: "containerd" if change == "store" else kind
+            def registry_get(digest):
+                if change == "registry":
+                    raise RuntimeError("registry unavailable")
+                return digest, retired["config_digest"]
+            runtime.registry.get = registry_get
+            if change == "journal":
+                u.atomic_json(store.journal, {})
+            if change == "active":
+                retired = active
+            if change and change != "absent":
+                with self.assertRaises(RuntimeError):
+                    runtime.remove_retired(active, retired)
+                self.assertFalse(removed)
+            else:
+                runtime.remove_retired(active, retired)
+                self.assertEqual(removed, change != "absent")
+            self.assertEqual([args for args in commands if args[:2] == ["image", "rm"]],
+                             [["image", "rm", "--no-prune", u.ref(retired)]] if removed else [])
+
+    def test_targeted_classic_and_containerd_removal(self):
+        for kind in ("classic", "containerd"):
+            with self.subTest(kind=kind):
+                self.exercise(kind)
+
+    def test_cleanup_guard_rejects_unsafe_targets(self):
+        for change in ("tag", "alias", "used", "reference", "identity", "store",
+                       "registry", "journal", "active", "inspect_error"):
+            with self.subTest(change=change):
+                self.exercise(change=change)
+
+    def test_already_absent_is_idempotent(self):
+        self.exercise(change="absent")
 
 
 class ComposeRegressionTests(unittest.TestCase):

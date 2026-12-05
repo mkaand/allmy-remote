@@ -151,6 +151,7 @@ class Store:
         self.journal = base / "update-journal.json"
         self.rejected = base / "rejected-releases.json"
         self.override = base / "image.json"
+        self.cleanup = base / "cleanup-pending.json"
 
     def current(self):
         value = read_json(self.state)
@@ -173,6 +174,32 @@ class Store:
         require(len(values) < 128 or candidate["digest"] in values, "Rejected-release ledger full; operator review required")
         values[candidate["digest"]] = candidate["sequence"]
         atomic_json(self.rejected, values)
+
+    def pending_cleanup(self):
+        values = read_json(self.cleanup) if present(self.cleanup) else []
+        require(isinstance(values, list) and len(values) <= 32, "Invalid image cleanup queue")
+        for value in values:
+            validate_release(value)
+        require(len({value["digest"] for value in values}) == len(values), "Duplicate cleanup identity")
+        return values
+
+    def write_cleanup(self, values):
+        require(len(values) <= 32, "Image cleanup queue full; operator review required")
+        if values:
+            atomic_json(self.cleanup, values)
+        elif present(self.cleanup):
+            remove(self.cleanup)
+
+    def schedule_cleanup(self, active, retired):
+        validate_release(active)
+        validate_release(retired)
+        require(active["digest"] != retired["digest"] and active["local_image_id"] != retired["local_image_id"],
+                "Cleanup cannot target active image")
+        values = self.pending_cleanup()
+        next_values = [value for value in values if value["digest"] not in (active["digest"], retired["digest"])]
+        next_values.append(retired)
+        if next_values != values:
+            self.write_cleanup(next_values)
 
     def image_document(self, release):
         return {"services": {"server": {"image": ref(release)}}}
@@ -446,6 +473,57 @@ class Runtime:
             require(self.registry.get(tag) == discovered, "Release alias changed")
         return candidate
 
+    def image_ids(self):
+        ids = self.run(["image", "ls", "--all", "--quiet", "--no-trunc"]).split()
+        require(all(valid_digest(value) for value in ids), "Invalid Docker image inventory")
+        return set(ids)
+
+    def remove_retired(self, active, retired):
+        # Only recorded, verified release identities may reach this method.
+        # No global pruning, force, tag deletion or container removal.
+        validate_release(active)
+        validate_release(retired)
+        require(not present(self.store.journal), "Cleanup forbidden during transaction")
+        require(self.store.current()["current"] == active, "Cleanup active release changed")
+        self.store.selected(active)
+        require(active["digest"] != retired["digest"] and active["local_image_id"] != retired["local_image_id"],
+                "Cleanup cannot target active image")
+        require(self.store_kind() == active["image_store"] == retired["image_store"], "Cleanup image store changed")
+        target = ref(retired)
+        try:
+            inspected = json.loads(self.run(["image", "inspect", target]))
+        except RuntimeError:
+            # Inspect errors are not proof of absence. Confirm the local ID
+            # is absent using an independently successful daemon inventory.
+            require(retired["local_image_id"] not in self.image_ids(), "Cleanup image identity uncertain")
+            return
+        require(isinstance(inspected, list) and len(inspected) == 1, "Unexpected cleanup image count")
+        obj = inspected[0]
+        require(image_release(obj, retired["digest"], retired["config_digest"], retired["image_store"]) == retired,
+                "Cleanup release identity drift")
+        require(obj.get("RepoTags") in (None, []) and obj.get("RepoDigests") == [target],
+                "Cleanup image has additional references")
+        ids = self.run(["ps", "--all", "--quiet", "--no-trunc"]).split()
+        require(len(set(ids)) == len(ids) and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in ids),
+                "Invalid Docker container inventory")
+        for offset in range(0, len(ids), 50):
+            batch = ids[offset:offset + 50]
+            containers = json.loads(self.run(["container", "inspect", *batch]))
+            require(isinstance(containers, list) and len(containers) == len(batch)
+                    and {item["Id"] for item in containers} == set(batch), "Cleanup container inventory changed")
+            for item in containers:
+                require(valid_digest(item["Image"]) and item["Image"] != retired["local_image_id"]
+                        and isinstance(item["Config"].get("Image"), str)
+                        and item["Config"]["Image"] != target, "Cleanup image used by a container")
+        # Preserve a registry rollback source. No deletion if immutable
+        # registry identity cannot be re-established.
+        require(self.registry.get(retired["digest"]) == (retired["digest"], retired["config_digest"]),
+                "Cleanup registry identity unavailable")
+        require(self.run(["ps", "--all", "--quiet", "--no-trunc"]).split() == ids,
+                "Cleanup container inventory changed")
+        self.run(["image", "rm", "--no-prune", target])
+        require(retired["local_image_id"] not in self.image_ids(), "Cleanup image remains locally present")
+
     def db(self, thorough=False):
         obj = json.loads(self.run(["volume", "inspect", self.volume]))[0]
         require(obj["Name"] == self.volume and obj["Driver"] == "local" and not obj.get("Options"), "Unexpected volume driver")
@@ -534,6 +612,42 @@ class Runtime:
         raise RuntimeError("Running release verification failed")
 
 
+def drain_cleanup(store, runtime, active):
+    # Best effort only after accepted runtime verification, under the updater
+    # lock. A failed cleanup must never roll back a healthy committed release.
+    if not present(store.cleanup):
+        return
+    try:
+        require(not present(store.journal), "Cleanup forbidden during transaction")
+        values = store.pending_cleanup()
+        remaining = []
+        for retired in values:
+            if retired["digest"] == active["digest"]:
+                # A candidate may become current during a transaction.
+                require(retired == active, "Cleanup active identity mismatch")
+                continue
+            try:
+                runtime.remove_retired(active, retired)
+                print("CLEANUP_COMPLETE sequence=" + str(retired["sequence"]), flush=True)
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                remaining.append(retired)
+                print("CLEANUP_DEFERRED sequence=" + str(retired["sequence"]), flush=True)
+        if remaining != values:
+            store.write_cleanup(remaining)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("CLEANUP_DEFERRED queue requires review", flush=True)
+
+
+def finish_transaction(store, runtime, active, retired):
+    # Persist the cleanup obligation BEFORE dropping the recovery journal.
+    # A crash here retains both images and permits normal recovery.
+    # Queue failures leave the journal intact, outside the rollback try block.
+    require(store.current()["current"] == active, "Cleanup committed state mismatch")
+    store.schedule_cleanup(active, retired)
+    remove(store.journal)
+    drain_cleanup(store, runtime, active)
+
+
 def recover(store, runtime):
     journal = read_json(store.journal)
     require(set(journal) == {"previous_state", "candidate"}, "Invalid transaction journal")
@@ -555,7 +669,7 @@ def recover(store, runtime):
         except RuntimeError:
             pass
         else:
-            remove(store.journal)
+            finish_transaction(store, runtime, candidate, old)
             return
     # Never start an old image against uncertain or changed live schema.
     # Preserve the journal and require intervention if recovery cannot be verified.
@@ -566,7 +680,7 @@ def recover(store, runtime):
     runtime.verify(old, thorough=True)
     atomic_json(store.state, previous)
     store.reject(candidate)
-    remove(store.journal)
+    finish_transaction(store, runtime, old, candidate)
 
 
 def update(store, runtime, check_only=False):
@@ -577,6 +691,8 @@ def update(store, runtime, check_only=False):
     state = store.current()
     current = state["current"]
     runtime.verify(current, attempts=3)
+    if not check_only:
+        drain_cleanup(store, runtime, current)
     discovered = runtime.discover()
     digest, config_digest = discovered
     if digest == current["digest"]:
@@ -588,10 +704,14 @@ def update(store, runtime, check_only=False):
     if check_only:
         return "UPDATE_AVAILABLE"
     require(len(rejected) < 128, "Rejected-release ledger full")
+    require(len(store.pending_cleanup()) < 32, "Image cleanup queue full; operator review required")
     candidate = runtime.candidate(discovered)
     require(candidate["image_store"] == current["image_store"], "Docker image store changed; bootstrap review required")
     require(candidate["sequence"] > max([current["sequence"], *rejected.values()]), "Non-increasing release sequence")
     require(candidate["revision"] != current["revision"], "Revision already accepted")
+    # Track eligible verified pulls before later preflight checks. Never
+    # delete an unverified or replayed image, or one sharing the active ID.
+    store.schedule_cleanup(current, candidate)
     runtime.verify(current, attempts=3, thorough=True)
     require(runtime.discover() == discovered, "Preview changed before transaction")
     atomic_json(store.journal, {"previous_state": state, "candidate": candidate})
@@ -603,7 +723,7 @@ def update(store, runtime, check_only=False):
     except Exception:
         recover(store, runtime)
         return "ROLLED_BACK"
-    remove(store.journal)
+    finish_transaction(store, runtime, candidate, current)
     return "UPDATED"
 
 
@@ -628,7 +748,7 @@ def main():
             print("LOCKED")
             return
         require(not present(BASE / "install-journal.json"), "Bootstrap recovery required")
-        for name in ("update-journal.json", "rejected-releases.json"):
+        for name in ("update-journal.json", "rejected-releases.json", "cleanup-pending.json"):
             if present(BASE / name):
                 protected(BASE / name)
         store = Store(BASE)

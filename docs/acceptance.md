@@ -128,3 +128,6 @@ The full nonsecret normalized Compose 2.38.2 JSON from CI #69 is retained in tes
 
 
 Sprint 3A.4.2b.1: Codex #025 found manifest-based Docker IDs on the target containerd store. Model regression tests cover reported release 67/71 digest pairs in both stores, explicit store detection, wrong-store IDs, local and running manifest descriptors, immutable references and old-state rejection. These are modeled inspect fixtures based on the reported digest values, not full host captures. Actual containerd runtime and isolated update/recovery acceptance must be rerun. CI publication remains classic-only with an explicit fail-closed backend gate.
+
+
+Sprint 3A.4.2b.2: single-image retention uses a durable bounded cleanup queue before journal removal. Only verified retired immutable references are removed without force or parent prune, with active identity, registry, alias and all-container checks. Unit tests cover successful commit/rollback/recovery, cleanup deferral and retry, check-only, preflight failure and pending journal protection. Real host deletion and disk reclamation must be verified separately before production bootstrap.

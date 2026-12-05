@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from verify_release import DIGEST, REPO, SOURCE, ci_identity, inspect_image, require
+from verify_release import DIGEST, REPO, SOURCE, check_ci_store, ci_identity, inspect_image, require
 
 IMAGE = "ghcr.io/" + REPO
 REGISTRY = "https://ghcr.io"
@@ -141,12 +141,14 @@ def publish_aliases(registry, anonymous, candidate, identity, check_master, chec
 
 
 def previous_sequence(previous, identity):
+    check_ci_store()
     ref = IMAGE + "@" + previous[0]
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", ref], check=True, timeout=120)
     obj = json.loads(subprocess.check_output(["docker", "image", "inspect", ref], text=True, timeout=30))[0]
     labels = obj["Config"]["Labels"] or {}
     seq = labels.get("io.allmy.remote.release.sequence", "")
-    require(obj["Id"] == previous[1] and ref in obj.get("RepoDigests", [])
+    require(obj["Id"] == previous[1] and obj.get("Descriptor") is None
+            and obj["Os"] == "linux" and obj["Architecture"] == "amd64" and ref in obj.get("RepoDigests", [])
             and labels.get("org.opencontainers.image.source") == SOURCE
             and re.fullmatch(r"[1-9][0-9]{0,14}", seq)
             and labels.get("org.opencontainers.image.version") == "0.2.0-preview." + seq,

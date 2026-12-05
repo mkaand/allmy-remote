@@ -13,7 +13,9 @@ import updater as u
 
 def release(seq):
     return {"digest": "sha256:" + format(seq, "064x"),
-            "image_id": "sha256:" + format(seq + 100, "064x"),
+            "config_digest": "sha256:" + format(seq + 100, "064x"),
+            "local_image_id": "sha256:" + format(seq + 100, "064x"),
+            "image_store": "classic",
             "revision": format(seq, "040x"), "version": "0.2.0-preview." + str(seq), "sequence": seq}
 
 
@@ -41,9 +43,9 @@ class FakeRuntime:
     def discover(self):
         self.events.append(("discover",))
         if self.discovery_changes and not self.first:
-            return release(70)["digest"], release(70)["image_id"]
+            return release(70)["digest"], release(70)["config_digest"]
         self.first = False
-        return self.next["digest"], self.next["image_id"]
+        return self.next["digest"], self.next["config_digest"]
 
     def candidate(self, discovered):
         self.events.append(("pull",))
@@ -173,11 +175,11 @@ class UpdaterTests(unittest.TestCase):
 
     def test_manifest_validation(self):
         body = json.dumps({"schemaVersion": 2, "mediaType": u.MEDIA_TYPES[0],
-                           "config": {"digest": self.new["image_id"]},
+                           "config": {"digest": self.new["config_digest"]},
                            "layers": [{"digest": self.new["digest"]}]}).encode()
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         headers = {"Content-Type": u.MEDIA_TYPES[0], "Docker-Content-Digest": digest}
-        self.assertEqual(u.manifest(body, headers), (digest, self.new["image_id"]))
+        self.assertEqual(u.manifest(body, headers), (digest, self.new["config_digest"]))
         headers["Docker-Content-Digest"] = self.old["digest"]
         with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
             u.manifest(body, headers)
@@ -192,16 +194,141 @@ class UpdaterTests(unittest.TestCase):
 
     def test_image_contract(self):
         release = self.new
-        obj = {"Id": release["image_id"], "Os": "linux", "Architecture": "amd64",
+        obj = {"Id": release["config_digest"], "Os": "linux", "Architecture": "amd64",
                "RepoDigests": [u.ref(release)], "Config": {"User": "65532:65532", "Entrypoint": ["/allmy-remote"],
                "Labels": {"org.opencontainers.image.source": u.SOURCE,
                           "org.opencontainers.image.version": release["version"],
                           "org.opencontainers.image.revision": release["revision"],
                           "io.allmy.remote.release.sequence": str(release["sequence"]), "io.allmy.remote.schema": "4"}}}
-        self.assertEqual(u.image_release(obj, release["digest"], release["image_id"]), release)
+        self.assertEqual(u.image_release(obj, release["digest"], release["config_digest"], "classic"), release)
         obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
         with self.assertRaisesRegex(RuntimeError, "schema"):
-            u.image_release(obj, release["digest"], release["image_id"])
+            u.image_release(obj, release["digest"], release["config_digest"], "classic")
+
+
+class DockerIdentityTests(unittest.TestCase):
+    """Reported real digest pairs from Codex #025; minimal modeled inspect fields.
+    Full host inspect/container descriptor acceptance remains a VPS gate."""
+
+    def fixture(self, seq, kind):
+        pairs = {
+            67: ("217ea60c4a9c1a4080a60ad23466d6797ea8d61413cea8002338f3a710c820cc",
+                 "bd4960f02786bb1d79f71add26c76956916be9de8f9a7386899ce5203b777102",
+                 "4d5fd7dd9bea1cf95a7436644d08942086a1ebbf"),
+            71: ("187cb5aa2d7bd4c4969f2f6baf7abf4518ce07ee28ceabf831083dc7aba52b87",
+                 "9be47b9c41f78355ef6a3ef5593c72ce9857d9b83920819950841ffada97e19e",
+                 "1c504af0875ee3df6774b53f18a37b42cd502603"),
+        }
+        digest, config, revision = pairs[seq]
+        digest, config = "sha256:" + digest, "sha256:" + config
+        local = config if kind == "classic" else digest
+        version = "0.2.0-preview." + str(seq)
+        value = {"digest": digest, "config_digest": config, "local_image_id": local,
+                 "image_store": kind, "revision": revision, "version": version, "sequence": seq}
+        obj = {"Id": local, "Os": "linux", "Architecture": "amd64",
+               "RepoDigests": [u.IMAGE + "@" + digest],
+               "Config": {"User": "65532:65532", "Entrypoint": ["/allmy-remote"],
+                          "Labels": {"org.opencontainers.image.source": u.SOURCE,
+                                     "org.opencontainers.image.version": version,
+                                     "org.opencontainers.image.revision": revision,
+                                     "io.allmy.remote.release.sequence": str(seq),
+                                     "io.allmy.remote.schema": "4"}}}
+        container = {"Image": local}
+        if kind == "containerd":
+            obj["Descriptor"] = {"digest": digest, "mediaType": u.MEDIA_TYPES[0]}
+            container["ImageManifestDescriptor"] = dict(obj["Descriptor"], platform={"os": "linux", "architecture": "amd64"})
+        return value, obj, container
+
+    def test_backend_detection(self):
+        self.assertEqual(u.image_store({"Driver": "overlay2", "DriverStatus": [["Backing Filesystem", "extfs"]]}), "classic")
+        self.assertEqual(u.image_store({"Driver": "overlayfs", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]}), "containerd")
+        for info in ({"Driver": "overlayfs", "DriverStatus": []},
+                     {"Driver": "overlay2", "DriverStatus": [["driver-type", "unknown"]]},
+                     {"Driver": "overlay2", "DriverStatus": None},
+                     {"Driver": "overlayfs", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]] * 2}):
+            with self.subTest(info=info), self.assertRaises(RuntimeError):
+                u.image_store(info)
+
+    def test_reported_release_pairs_in_both_stores(self):
+        for seq in (67, 71):
+            for kind in ("classic", "containerd"):
+                with self.subTest(seq=seq, kind=kind):
+                    value, obj, container = self.fixture(seq, kind)
+                    self.assertEqual(u.image_release(obj, value["digest"], value["config_digest"], kind), value)
+                    u.container_image(container, value)
+
+    def test_cross_store_id_not_accepted(self):
+        for kind in ("classic", "containerd"):
+            value, obj, container = self.fixture(71, kind)
+            wrong = value["digest"] if kind == "classic" else value["config_digest"]
+            obj["Id"] = wrong
+            container["Image"] = wrong
+            with self.assertRaises(RuntimeError):
+                u.image_release(obj, value["digest"], value["config_digest"], kind)
+            with self.assertRaises(RuntimeError):
+                u.container_image(container, value)
+            with self.assertRaises(RuntimeError):
+                u.validate_release(dict(value, local_image_id=wrong))
+
+    def test_containerd_manifest_binding_required(self):
+        value, obj, container = self.fixture(71, "containerd")
+        for bad in (None, {"digest": value["config_digest"], "mediaType": u.MEDIA_TYPES[0]},
+                    {"digest": value["digest"], "mediaType": "application/vnd.oci.image.index.v1+json"}):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                u.image_release(dict(obj, Descriptor=bad), value["digest"], value["config_digest"], "containerd")
+            with self.assertRaises(RuntimeError):
+                u.container_image(dict(container, ImageManifestDescriptor=bad), value)
+        wrong = dict(container["ImageManifestDescriptor"], platform={"os": "linux", "architecture": "arm64"})
+        with self.assertRaises(RuntimeError):
+            u.container_image(dict(container, ImageManifestDescriptor=wrong), value)
+
+    def test_repo_digest_and_platform_still_required(self):
+        for kind in ("classic", "containerd"):
+            value, obj, _ = self.fixture(67, kind)
+            for change in ({"RepoDigests": []}, {"Architecture": "arm64"}, {"Os": "windows"}):
+                with self.subTest(kind=kind, change=change), self.assertRaises(RuntimeError):
+                    u.image_release(dict(obj, **change), value["digest"], value["config_digest"], kind)
+
+    def test_containerd_update_no_update_and_rollback(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as tmp:
+                store = u.Store(Path(tmp))
+                old, _, _ = self.fixture(67, "containerd")
+                new, _, _ = self.fixture(71, "containerd")
+                state = {"current": old, "previous": None}
+                u.atomic_json(store.state, state)
+                store.select(old)
+                runtime = FakeRuntime(store, old, new)
+                runtime.fail_verify = fail
+                self.assertEqual(u.update(store, runtime), "ROLLED_BACK" if fail else "UPDATED")
+                self.assertEqual(store.current(), state if fail else {"current": new, "previous": old})
+                self.assertEqual(u.update(store, runtime), "REJECTED_DIGEST" if fail else "NO_UPDATE")
+                self.assertFalse(store.journal.exists())
+
+    def test_store_change_and_config_drift_block_update(self):
+        old, _, _ = self.fixture(67, "containerd")
+        new, _, _ = self.fixture(71, "classic")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = u.Store(Path(tmp))
+            u.atomic_json(store.state, {"current": old, "previous": None})
+            store.select(old)
+            runtime = FakeRuntime(store, old, new)
+            with self.assertRaisesRegex(RuntimeError, "image store changed"):
+                u.update(store, runtime)
+            self.assertFalse(store.journal.exists())
+            runtime.next = dict(old, config_digest=new["config_digest"])
+            with self.assertRaisesRegex(RuntimeError, "manifest config mismatch"):
+                u.update(store, runtime)
+            self.assertFalse(store.journal.exists())
+
+    def test_legacy_state_and_unknown_store_fail_closed(self):
+        value, _, _ = self.fixture(71, "classic")
+        legacy = {k: v for k, v in value.items() if k not in ("config_digest", "local_image_id", "image_store")}
+        legacy["image_id"] = value["config_digest"]
+        with self.assertRaises(RuntimeError):
+            u.validate_release(legacy)
+        with self.assertRaises(RuntimeError):
+            u.validate_release(dict(value, image_store="unknown"))
 
 
 class ComposeRegressionTests(unittest.TestCase):

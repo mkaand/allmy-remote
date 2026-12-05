@@ -41,7 +41,7 @@ def ci_identity():
 
 def check_image(obj, identity):
     labels = obj["Config"]["Labels"] or {}
-    require(DIGEST.fullmatch(obj["Id"]), "Invalid image ID")
+    require(DIGEST.fullmatch(obj["Id"]) and obj.get("Descriptor") is None, "Invalid classic image ID")
     require(obj["Os"] == "linux" and obj["Architecture"] == "amd64", "Wrong image platform")
     require(obj["Config"]["User"] == "65532:65532", "Unexpected image user")
     require(obj["Config"]["Entrypoint"] == ["/allmy-remote"], "Unexpected entrypoint")
@@ -53,7 +53,24 @@ def check_image(obj, identity):
     return obj["Id"]
 
 
+def require_classic_store(info):
+    # The tested-image tar and registry publication contract uses config IDs.
+    # Refuse a different CI backend instead of treating a manifest ID as config.
+    status = info.get("DriverStatus")
+    require(isinstance(status, list) and all(isinstance(row, list) and len(row) == 2
+            and all(isinstance(x, str) for x in row) for row in status), "Invalid CI Docker driver status")
+    require(info.get("Driver") in {"overlay2", "fuse-overlayfs", "btrfs", "zfs", "vfs"}
+            and not any(row[0] == "driver-type" for row in status),
+            "Publication requires a classic Docker image store; refusing incompatible CI backend")
+
+
+def check_ci_store():
+    require_classic_store(json.loads(subprocess.check_output(
+        ["docker", "info", "--format", "{{json .}}"], text=True, timeout=30)))
+
+
 def inspect_image(image, identity):
+    check_ci_store()
     obj = json.loads(subprocess.check_output(["docker", "image", "inspect", image], text=True, timeout=30))[0]
     return check_image(obj, identity)
 
@@ -85,4 +102,10 @@ if __name__ == "__main__":
     identity = ci_identity()
     image_id = inspect_image(sys.argv[1], identity)
     check_runtime(sys.argv[2], identity)
+    if len(sys.argv) == 4:
+        obj = json.loads(subprocess.check_output(
+            ["docker", "container", "inspect", sys.argv[3]], text=True, timeout=30))[0]
+        require(obj["Image"] == image_id and obj.get("ImageManifestDescriptor") is None,
+                "CI running classic image identity mismatch")
+        print("CI_CLASSIC_CONTAINER_IDENTITY PASS")
     print(f"RELEASE_CONTRACT PASS image={image_id} identity={json.dumps(identity, sort_keys=True)}")

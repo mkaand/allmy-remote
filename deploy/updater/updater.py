@@ -47,10 +47,36 @@ def valid_digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
+def image_store(info):
+    """Detect the daemon backend independently of image digest equality."""
+    require(isinstance(info, dict) and isinstance(info.get("Driver"), str), "Invalid Docker storage driver")
+    status = info.get("DriverStatus")
+    require(isinstance(status, list) and all(isinstance(row, list) and len(row) == 2
+            and all(isinstance(x, str) for x in row) for row in status), "Invalid Docker driver status")
+    markers = [row[1] for row in status if row[0] == "driver-type"]
+    if markers == ["io.containerd.snapshotter.v1"]:
+        return "containerd"
+    require(not markers and info["Driver"] in {"overlay2", "fuse-overlayfs", "btrfs", "zfs", "vfs"},
+            "Unsupported or ambiguous Docker image store")
+    return "classic"
+
+
+def manifest_descriptor(value, digest, *, require_platform=False):
+    require(isinstance(value, dict) and value.get("digest") == digest
+            and value.get("mediaType") in MEDIA_TYPES, "Docker manifest descriptor mismatch")
+    platform = value.get("platform")
+    if platform is not None or require_platform:
+        require(isinstance(platform, dict) and platform.get("os") == "linux"
+                and platform.get("architecture") == "amd64", "Docker manifest platform mismatch")
+
+
 def validate_release(value):
     require(isinstance(value, dict), "Invalid release")
-    require(set(value) == {"digest", "image_id", "revision", "version", "sequence"}, "Unexpected release fields")
-    require(valid_digest(value["digest"]) and valid_digest(value["image_id"]), "Invalid image identity")
+    require(set(value) == {"digest", "config_digest", "local_image_id", "image_store", "revision", "version", "sequence"}, "Unexpected release fields")
+    require(all(valid_digest(value[key]) for key in ("digest", "config_digest", "local_image_id")), "Invalid image identity")
+    require(value["image_store"] in ("classic", "containerd"), "Invalid image store")
+    expected_id = value["config_digest"] if value["image_store"] == "classic" else value["digest"]
+    require(value["local_image_id"] == expected_id, "Release image store identity mismatch")
     require(isinstance(value["revision"], str) and REVISION.fullmatch(value["revision"]), "Invalid revision")
     sequence = value["sequence"]
     require(type(sequence) is int and SEQUENCE.fullmatch(str(sequence)), "Invalid sequence")
@@ -213,16 +239,28 @@ class Registry:
         return result
 
 
-def image_release(obj, digest, image_id):
+def image_release(obj, digest, config_digest, store_kind):
+    require(valid_digest(digest) and valid_digest(config_digest), "Invalid registry identity")
+    require(store_kind in ("classic", "containerd"), "Unknown Docker image store")
     labels = obj["Config"].get("Labels") or {}
-    require(obj["Id"] == image_id and IMAGE + "@" + digest in obj.get("RepoDigests", []), "Local immutable image mismatch")
+    require(IMAGE + "@" + digest in (obj.get("RepoDigests") or []), "Local immutable reference mismatch")
+    expected_id = config_digest if store_kind == "classic" else digest
+    require(obj["Id"] == expected_id, "Local immutable image mismatch")
+    if store_kind == "containerd":
+        # The daemon's content-addressed manifest target binds the verified
+        # registry manifest (and its config descriptor) to this local image.
+        manifest_descriptor(obj.get("Descriptor"), digest)
+    else:
+        require(obj.get("Descriptor") is None, "Unexpected classic image descriptor")
     require(obj["Os"] == "linux" and obj["Architecture"] == "amd64", "Wrong image platform")
     require(obj["Config"]["User"] == "65532:65532" and obj["Config"]["Entrypoint"] == ["/allmy-remote"]
             and not obj["Config"].get("Cmd") and not obj["Config"].get("Volumes"), "Wrong image runtime identity")
     require(labels.get("org.opencontainers.image.source") == SOURCE and labels.get("io.allmy.remote.schema") == "4", "Wrong source or schema")
     seq = labels.get("io.allmy.remote.release.sequence", "")
     require(isinstance(seq, str) and SEQUENCE.fullmatch(seq), "Invalid image sequence")
-    return validate_release({"digest": digest, "image_id": image_id, "version": labels.get("org.opencontainers.image.version"),
+    return validate_release({"digest": digest, "config_digest": config_digest,
+                             "local_image_id": obj["Id"], "image_store": store_kind,
+                             "version": labels.get("org.opencontainers.image.version"),
                              "revision": labels.get("org.opencontainers.image.revision"), "sequence": int(seq)})
 
 
@@ -283,10 +321,20 @@ def compose_contract(cfg, project, port, volume, selected):
     return fingerprint(normalized)
 
 
-def container_contract(container, project, port, volume, image_id, env):
+def container_image(container, release):
+    validate_release(release)
+    require(container["Image"] == release["local_image_id"], "Running image mismatch")
+    if release["image_store"] == "containerd":
+        manifest_descriptor(container.get("ImageManifestDescriptor"), release["digest"], require_platform=True)
+    else:
+        require(container.get("ImageManifestDescriptor") is None, "Unexpected classic container descriptor")
+
+
+def container_contract(container, project, port, volume, release, env):
     cfg, host = container["Config"], container["HostConfig"]
     labels = cfg.get("Labels") or {}
-    require(container["Image"] == image_id and cfg["User"] == "65532:65532", "Running image or user mismatch")
+    container_image(container, release)
+    require(cfg["User"] == "65532:65532", "Running user mismatch")
     require(labels.get("com.docker.compose.project") == project and labels.get("com.docker.compose.service") == "server", "Running Compose identity mismatch")
     require(cfg.get("Entrypoint") == ["/allmy-remote"] and not cfg.get("Cmd"), "Running command drift")
     require(host["ReadonlyRootfs"] is True and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd")
@@ -372,19 +420,28 @@ class Runtime:
         require(digest == self.config["compose_fingerprint"], "Compose configuration changed")
         return cfg["services"]["server"]["environment"]
 
+    def store_kind(self):
+        return image_store(json.loads(self.run(["info", "--format", "{{json .}}"])))
+
     def local(self, release):
+        validate_release(release)
+        kind = self.store_kind()
+        require(kind == release["image_store"], "Docker image store changed; bootstrap review required")
         obj = json.loads(self.run(["image", "inspect", ref(release)]))[0]
-        require(image_release(obj, release["digest"], release["image_id"]) == release, "Local release identity drift")
+        require(image_release(obj, release["digest"], release["config_digest"], kind) == release,
+                "Local release identity drift")
 
     def discover(self):
         return self.registry.get("preview")
 
     def candidate(self, discovered):
-        digest, image_id = discovered
+        digest, config_digest = discovered
         require(self.registry.get(digest) == discovered, "Discovery digest mismatch")
+        kind = self.store_kind()
         self.run(["pull", "--platform", "linux/amd64", IMAGE + "@" + digest], timeout=180)
+        require(self.store_kind() == kind, "Docker image store changed during pull")
         obj = json.loads(self.run(["image", "inspect", IMAGE + "@" + digest]))[0]
-        candidate = image_release(obj, digest, image_id)
+        candidate = image_release(obj, digest, config_digest, kind)
         for tag in ("sha-" + candidate["revision"], "v" + candidate["version"], "preview"):
             require(self.registry.get(tag) == discovered, "Release alias changed")
         return candidate
@@ -413,7 +470,7 @@ class Runtime:
         ids = self.compose(["ps", "-a", "-q", "server"]).split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected server container count")
         obj = json.loads(self.run(["inspect", ids[0]]))[0]
-        container_contract(obj, self.project, self.port, self.volume, release["image_id"], env)
+        container_contract(obj, self.project, self.port, self.volume, release, env)
         require(obj["State"]["Running"] is True and not obj["State"].get("Restarting"), "Server not running")
         return obj["Id"]
 
@@ -430,9 +487,14 @@ class Runtime:
             labels = obj["Config"].get("Labels") or {}
             mounts = obj.get("Mounts") or []
             journal = read_json(self.store.journal)
-            allowed_images = {validate_release(journal["previous_state"]["current"])["image_id"],
-                              validate_release(journal["candidate"])["image_id"]}
-            require(obj["Image"] in allowed_images and labels.get("com.docker.compose.project") == self.project
+            allowed = [validate_release(journal["previous_state"]["current"]),
+                       validate_release(journal["candidate"])]
+            matches = [value for value in allowed if value["local_image_id"] == obj["Image"]]
+            require(len(matches) == 1 and matches[0]["image_store"] == release["image_store"],
+                    "Unexpected existing server image")
+            self.local(matches[0])
+            container_image(obj, matches[0])
+            require(labels.get("com.docker.compose.project") == self.project
                     and labels.get("com.docker.compose.service") == "server"
                     and len(mounts) == 1 and mounts[0].get("Name") == self.volume
                     and mounts[0].get("Destination") == "/data", "Unexpected existing server identity")
@@ -482,6 +544,7 @@ def recover(store, runtime):
         older = validate_release(previous["previous"])
         require(older["sequence"] < old["sequence"], "Invalid journal previous release")
     candidate = validate_release(journal["candidate"])
+    require(candidate["image_store"] == old["image_store"], "Journal image store mismatch")
     require(candidate["sequence"] > old["sequence"], "Invalid transaction order")
     committed = {"current": candidate, "previous": old}
     current = store.current()
@@ -515,9 +578,9 @@ def update(store, runtime, check_only=False):
     current = state["current"]
     runtime.verify(current, attempts=3)
     discovered = runtime.discover()
-    digest, image_id = discovered
+    digest, config_digest = discovered
     if digest == current["digest"]:
-        require(image_id == current["image_id"], "Current manifest config mismatch")
+        require(config_digest == current["config_digest"], "Current manifest config mismatch")
         return "NO_UPDATE"
     rejected = store.rejects()
     if digest in rejected:
@@ -526,6 +589,7 @@ def update(store, runtime, check_only=False):
         return "UPDATE_AVAILABLE"
     require(len(rejected) < 128, "Rejected-release ledger full")
     candidate = runtime.candidate(discovered)
+    require(candidate["image_store"] == current["image_store"], "Docker image store changed; bootstrap review required")
     require(candidate["sequence"] > max([current["sequence"], *rejected.values()]), "Non-increasing release sequence")
     require(candidate["revision"] != current["revision"], "Revision already accepted")
     runtime.verify(current, attempts=3, thorough=True)

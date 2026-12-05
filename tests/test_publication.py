@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 from publish_preview import MANIFEST_TYPES, manifest_identity, publish_aliases
-from verify_release import SOURCE, check_image, expected
+from verify_release import SOURCE, check_image, expected, require_classic_store
 
 REV = "a" * 40
 ID = "sha256:" + "b" * 64
@@ -55,6 +55,15 @@ class PublicationTests(unittest.TestCase):
         obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
         with self.assertRaises(RuntimeError):
             check_image(obj, IDENTITY)
+
+    def test_publication_classic_store_gate(self):
+        require_classic_store({"Driver": "overlay2", "DriverStatus": [["Backing Filesystem", "extfs"]]})
+        for info in ({"Driver": "overlayfs", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]},
+                     {"Driver": "overlay2", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]},
+                     {"Driver": "overlayfs", "DriverStatus": []},
+                     {"Driver": "overlay2", "DriverStatus": None}):
+            with self.subTest(info=info), self.assertRaises(RuntimeError):
+                require_classic_store(info)
 
     def test_manifest(self):
         body = json.dumps({"schemaVersion": 2, "mediaType": MANIFEST_TYPES[0],

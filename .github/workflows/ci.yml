@@ -93,7 +93,7 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health | grep -F '"status":"ok"'
           curl --fail --silent --show-error http://127.0.0.1:18080/ready | grep -F '"status":"ready"'
           curl --fail --silent --show-error http://127.0.0.1:18080/ | grep -F 'Development preview'
-          python3 scripts/verify_release.py allmy-remote:ci http://127.0.0.1:18080
+          python3 scripts/verify_release.py allmy-remote:ci http://127.0.0.1:18080 allmy-remote-ci
           curl --fail --silent --show-error http://127.0.0.1:18080/app.js > /tmp/allmy-web.js
           test -s /tmp/allmy-web.js
           docker stop -t 10 allmy-remote-ci

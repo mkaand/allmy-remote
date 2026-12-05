@@ -1,0 +1,19 @@
+[Unit]
+Description=AllMy Remote verified preview updater
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/etc/allmy-remote/updater
+ExecStart=/usr/bin/python3 /etc/allmy-remote/updater/updater.py
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/allmy-remote/updater
+TimeoutStartSec=900

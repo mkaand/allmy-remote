@@ -1,0 +1,11 @@
+[Unit]
+Description=Check AllMy Remote preview releases
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=allmy-remote-updater.service
+
+[Install]
+WantedBy=timers.target

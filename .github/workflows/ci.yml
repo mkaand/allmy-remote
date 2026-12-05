@@ -75,6 +75,10 @@ jobs:
           npm test
       - name: Publication contract tests
         run: python3 -m unittest discover -s tests -p test_publication.py -v
+      - name: Updater state machine and Compose contract
+        run: |
+          python3 -m unittest discover -s tests -p test_updater.py -v
+          python3 tests/updater_compose_contract.py
       - name: Container build
         run: |
           docker build --platform linux/amd64 --provenance=false --sbom=false \

@@ -119,3 +119,7 @@ A single enrolled/listed device fills the dashboard grid and uses a horizontal m
 ## Sprint 3A.4.2a publication
 
 Offline publication unit tests cover release identity, OCI contract, manifest digest and single-platform validation, write-once aliases, public access, stale master, previous sequence rejection and discovery-last retry. Core smoke verifies embedded server identity and all seven disabled media endpoints. Master-only artifact exports the tested image; publication loads and verifies its image ID and registry manifest before publishing discovery. Actual public registry and digest acceptance requires the master job; no host installation in this phase. See [release publication](release-publication.md).
+
+## Sprint 3A.4.2b automatic updater
+
+Offline tests cover no-update and check-only, successful journaled update, apply/verify failure, rejected digest and sequence replay, interrupted and committed transactions, failed recovery, changed schema and configuration drift, manifest/image identity. The Compose CLI test validates the actual normalized JSON and rejects unsafe port, volume, network, privilege, build, restart, mount and environment changes. Host sandbox, actual read-only WAL, real container identity, actual update and rollback/recovery remain separate isolated VPS acceptance gates. No automatic backup/restore or migration. See [automatic updater](automatic-updater.md).

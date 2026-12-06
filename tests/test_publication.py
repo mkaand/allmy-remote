@@ -36,7 +36,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_identity(self):
         self.assertEqual(IDENTITY, {"version": "0.2.0-preview.66", "revision": REV,
-                                    "sequence": 66, "expected_schema": 4})
+                                    "sequence": 66, "expected_schema": 5})
         for seq in ("0", "-1", "01", "1.1", "a"):
             with self.assertRaises(RuntimeError):
                 expected(REV, seq)
@@ -49,10 +49,10 @@ class PublicationTests(unittest.TestCase):
                 "org.opencontainers.image.source": SOURCE,
                 "org.opencontainers.image.version": IDENTITY["version"],
                 "org.opencontainers.image.revision": REV,
-                "io.allmy.remote.release.sequence": "66", "io.allmy.remote.schema": "4",
+                "io.allmy.remote.release.sequence": "66", "io.allmy.remote.schema": "5",
             }}}
         self.assertEqual(check_image(obj, IDENTITY), ID)
-        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
+        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "4"
         with self.assertRaises(RuntimeError):
             check_image(obj, IDENTITY)
 

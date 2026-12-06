@@ -7,7 +7,7 @@ export const iconOptions = [
 ] as const;
 
 export function DeviceIcon({ value, platform }: {value: string; platform: string}) {
-  const kind = value === "auto" ? (platform === "windows" ? "windows" : "desktop") : value;
+  const kind = value === "auto" ? (platform === "windows" || platform === "linux" ? platform : "desktop") : value;
   const monitor = <><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v5m-5 0h10"/></>;
   const paths = kind === "windows" ? <><path d="M3 5l8-1v7H3zM13 4l8-1v8h-8zM3 13h8v7l-8-1zM13 13h8v8l-8-1z" fill="currentColor" stroke="none"/></> :
     kind === "laptop" || kind === "macbook" ? <><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M4 17l-2 3h20l-2-3"/>{kind === "macbook" && <path d="M10 17h4"/>}</> :

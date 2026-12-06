@@ -161,6 +161,10 @@ def main():
             and os.environ.get("GITHUB_REF") == "refs/heads/master"
             and os.environ.get("GITHUB_REPOSITORY") == REPO, "Not an authorized master publication")
     identity = ci_identity()
+    # The installed production updater still accepts schema 4 only.
+    # Do not publish schema 5 until the owner-approved migration procedure
+    # and updater installation have been accepted.
+    require(identity["expected_schema"] == 4, "Schema migration release gate: publication disabled")
     if current_master() != identity["revision"]:
         print("STALE_MASTER: publication skipped; discovery unchanged")
         return

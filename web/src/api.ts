@@ -1,7 +1,7 @@
 export type Device = {
   id: string;
   name: string;
-  platform: "mock" | "windows";
+  platform: "mock" | "windows" | "linux";
   icon: string;
   status: "online" | "offline" | "revoked";
   last_seen: number | null;

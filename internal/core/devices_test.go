@@ -265,7 +265,7 @@ func TestDeviceMigrationFromV1(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenStore(context.Background(), dir)
+	reopened, err := openStore(context.Background(), dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestWindowsEnrollmentAndV2Migration(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := OpenStore(context.Background(), dir)
+	s, err := openStore(context.Background(), dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +340,14 @@ func TestWindowsEnrollmentAndV2Migration(t *testing.T) {
 }
 
 func TestNativeAgentAgainstCore(t *testing.T) {
+	for _, platform := range []string{"windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			testNativeAgentAgainstCore(t, platform)
+		})
+	}
+}
+
+func testNativeAgentAgainstCore(t *testing.T, platform string) {
 	s, _ := testStore(t)
 	a := NewAuth(s, "https://example.com")
 	d := a.devices
@@ -361,7 +369,7 @@ func TestNativeAgentAgainstCore(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	state, err := agent.Enroll(ctx, server.URL, grant, server.Client())
+	state, err := agent.EnrollPlatform(ctx, server.URL, grant, platform, server.Client())
 	if err != nil {
 		t.Fatal("native enrollment failed")
 	}
@@ -386,8 +394,11 @@ func TestNativeAgentAgainstCore(t *testing.T) {
 		t.Fatal("native hello failed")
 	}
 	views, err := d.snapshot(ctx)
-	if err != nil || len(views) != 1 || views[0].Platform != "windows" || views[0].Status != "online" || views[0].LastSeen == nil {
+	if err != nil || len(views) != 1 || views[0].Platform != platform || views[0].Status != "online" || views[0].LastSeen == nil {
 		t.Fatal("native device not online")
+	}
+	if platform == "linux" && views[0].MediaAvailable {
+		t.Fatal("Linux presence-only device advertised media")
 	}
 	if !views[0].ExternalIPAvailable {
 		t.Fatal("trusted proxy address missing from live connection")
@@ -457,7 +468,7 @@ func TestDeviceMetadataMigrationFromV3(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenStore(context.Background(), dir)
+	reopened, err := openStore(context.Background(), dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,6 +89,9 @@ func runLinux() error {
 		fmt.Println("v" + agentVersion)
 		return nil
 	}
+	if guiBuild == "1" && (len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--autostart") {
+		return runLinuxDesktop(len(os.Args) == 2)
+	}
 	if len(os.Args) < 2 {
 		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | --version")
 	}

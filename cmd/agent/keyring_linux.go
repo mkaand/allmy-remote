@@ -13,7 +13,25 @@ static const SecretSchema enrollment_schema = {
     { {"application", SECRET_SCHEMA_ATTRIBUTE_STRING}, {NULL, 0} }
 };
 
+static int default_collection_unlocked(void) {
+    GError *err = NULL;
+    SecretService *service = secret_service_get_sync(SECRET_SERVICE_NONE, NULL, &err);
+    if (!service || err) {
+        if (err) g_error_free(err);
+        if (service) g_object_unref(service);
+        return 0;
+    }
+    SecretCollection *collection = secret_collection_for_alias_sync(service,
+        SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, NULL, &err);
+    int unlocked = collection && !err && !secret_collection_get_locked(collection);
+    if (err) g_error_free(err);
+    if (collection) g_object_unref(collection);
+    g_object_unref(service);
+    return unlocked;
+}
+
 static char *enrollment_lookup(int *failed) {
+    if (!default_collection_unlocked()) { *failed = 1; return NULL; }
     GError *err = NULL;
     char *value = secret_password_lookup_sync(&enrollment_schema, NULL, &err,
         "application", "allmy-remote", NULL);
@@ -23,6 +41,7 @@ static char *enrollment_lookup(int *failed) {
 }
 
 static int enrollment_store(const char *value) {
+    if (!default_collection_unlocked()) return 0;
     GError *err = NULL;
     gboolean ok = secret_password_store_sync(&enrollment_schema,
         SECRET_COLLECTION_DEFAULT, "AllMy Remote enrollment", value,
@@ -32,6 +51,7 @@ static int enrollment_store(const char *value) {
 }
 
 static int enrollment_clear(void) {
+    if (!default_collection_unlocked()) return 0;
     GError *err = NULL;
     secret_password_clear_sync(&enrollment_schema, NULL, &err,
         "application", "allmy-remote", NULL);

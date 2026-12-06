@@ -52,17 +52,20 @@ func TestExplicitSchema4Migration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	for query, want := range map[string]int{
-		"SELECT count(*) FROM operators": 1,
-		"SELECT count(*) FROM enrollment_grants": 1,
-		"SELECT count(*) FROM devices": 2,
-		"SELECT count(*) FROM devices WHERE id='win' AND name='Windows' AND credential_hash=zeroblob(32) AND created_at=1 AND last_seen=2 AND revoked_at IS NULL AND platform='windows' AND icon='mini-pc'": 1,
-		"SELECT count(*) FROM devices WHERE id='mock' AND name='Revoked' AND created_at=3 AND last_seen=4 AND revoked_at=5 AND platform='mock' AND icon='auto'": 1,
+	for _, query := range []string{
+		"SELECT count(*) FROM operators",
+		"SELECT count(*) FROM enrollment_grants",
+		"SELECT count(*) FROM devices WHERE id='win' AND name='Windows' AND credential_hash=zeroblob(32) AND created_at=1 AND last_seen=2 AND revoked_at IS NULL AND platform='windows' AND icon='mini-pc'",
+		"SELECT count(*) FROM devices WHERE id='mock' AND name='Revoked' AND created_at=3 AND last_seen=4 AND revoked_at=5 AND platform='mock' AND icon='auto'",
 	} {
 		var got int
-		if err := next.db.QueryRow(query).Scan(&got); err != nil || got != want {
+		if err := next.db.QueryRow(query).Scan(&got); err != nil || got != 1 {
 			t.Fatalf("migration invariant failed: %s: %d %v", query, got, err)
 		}
+	}
+	var count int
+	if err := next.db.QueryRow("SELECT count(*) FROM devices").Scan(&count); err != nil || count != 2 {
+		t.Fatal("device count changed")
 	}
 	if _, err := next.db.Exec("INSERT INTO devices(id,name,credential_hash,created_at,platform) VALUES('linux','Linux',randomblob(32),6,'linux')"); err != nil {
 		t.Fatal(err)

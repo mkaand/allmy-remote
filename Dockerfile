@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.source="https://github.com/mkaand/allmy-remote" \
       org.opencontainers.image.version="${RELEASE_VERSION}" \
       org.opencontainers.image.revision="${RELEASE_REVISION}" \
       io.allmy.remote.release.sequence="${RELEASE_SEQUENCE}" \
-      io.allmy.remote.schema="4"
+      io.allmy.remote.schema="5"
 COPY --from=build /out/allmy-remote /allmy-remote
 COPY --from=build --chown=65532:65532 /out/data/ /data/
 USER 65532:65532

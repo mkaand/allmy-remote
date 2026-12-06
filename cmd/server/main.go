@@ -22,6 +22,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if len(os.Args) == 2 && os.Args[1] == "migrate-schema" {
+		if err := core.MigrateStore(ctx, cfg.DataDir); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("explicit schema migration complete")
+		return
+	}
+
 	if len(os.Args) == 2 && os.Args[1] == "init-admin" {
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 259))
 		if err != nil || len(raw) > 258 {

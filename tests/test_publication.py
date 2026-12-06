@@ -36,7 +36,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_identity(self):
         self.assertEqual(IDENTITY, {"version": "0.2.0-preview.66", "revision": REV,
-                                    "sequence": 66, "expected_schema": 4})
+                                    "sequence": 66, "expected_schema": 5})
         for seq in ("0", "-1", "01", "1.1", "a"):
             with self.assertRaises(RuntimeError):
                 expected(REV, seq)
@@ -49,10 +49,10 @@ class PublicationTests(unittest.TestCase):
                 "org.opencontainers.image.source": SOURCE,
                 "org.opencontainers.image.version": IDENTITY["version"],
                 "org.opencontainers.image.revision": REV,
-                "io.allmy.remote.release.sequence": "66", "io.allmy.remote.schema": "4",
+                "io.allmy.remote.release.sequence": "66", "io.allmy.remote.schema": "5",
             }}}
         self.assertEqual(check_image(obj, IDENTITY), ID)
-        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
+        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "4"
         with self.assertRaises(RuntimeError):
             check_image(obj, IDENTITY)
 
@@ -84,6 +84,18 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(events, ["sha-" + REV, "v0.2.0-preview.66", "preview"])
         publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV, lambda *_: None)
         self.assertEqual(len(events), 3)
+
+    def test_stage_does_not_change_discovery(self):
+        registry, anon, events = self.registries()
+        old = (ID, ID, MANIFEST_TYPES[0], b"previous")
+        registry.values["preview"] = old
+        publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV,
+                        lambda *_: None, promote=False)
+        self.assertEqual(events, ["sha-" + REV, "v0.2.0-preview.66"])
+        self.assertEqual(registry.get("preview"), old)
+        publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV,
+                        lambda *_: None)
+        self.assertEqual(events[-1], "preview")
 
     def test_private_or_conflicting_tags_fail_closed(self):
         registry, anon, events = self.registries()

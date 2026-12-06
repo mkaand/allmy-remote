@@ -12,28 +12,46 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 type Store struct {
 	db *sql.DB
 }
 
 func OpenStore(ctx context.Context, dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
+	return openStore(ctx, dir, false)
+}
+
+// MigrateStore is an explicit, offline maintenance operation. The caller must
+// stop the running server and updater and establish a recoverable backup first.
+func MigrateStore(ctx context.Context, dir string) error {
+	s, err := openStore(ctx, dir, true)
+	if err != nil {
+		return err
+	}
+	return s.Close()
+}
+
+func openStore(ctx context.Context, dir string, migrate bool) (*Store, error) {
+	if !migrate {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("data directory must be private (0700)")
 	}
 	path := filepath.Join(dir, "core.sqlite")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
-		if err = f.Close(); err != nil {
+	if !migrate {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			if err = f.Close(); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-	} else if !errors.Is(err, os.ErrExist) {
-		return nil, err
 	}
 	info, err = os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
@@ -51,14 +69,14 @@ func OpenStore(ctx context.Context, dir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db}
-	if err = s.initialize(ctx); err != nil {
+	if err = s.initialize(ctx, migrate); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Store) initialize(ctx context.Context) error {
+func (s *Store) initialize(ctx context.Context, migrate bool) error {
 	var mode string
 	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
 		return errors.New("could not enable SQLite WAL")
@@ -76,6 +94,12 @@ func (s *Store) initialize(ctx context.Context) error {
 	var version int
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
+	}
+	if version > 0 && version < schemaVersion && !migrate {
+		return fmt.Errorf("schema %d requires explicit offline migration", version)
+	}
+	if migrate && (version < 1 || version >= schemaVersion) {
+		return fmt.Errorf("schema %d is not eligible for migration", version)
 	}
 	switch version {
 	case 0:
@@ -115,6 +139,25 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
 			return err
+		}
+		fallthrough
+	case 4:
+		// SQLite cannot change a CHECK constraint in place. Rebuild only the
+		// devices table in the same transaction, preserving every field.
+		for _, statement := range []string{
+			"CREATE TABLE devices_v5 (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, credential_hash BLOB UNIQUE NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER, revoked_at INTEGER, platform TEXT NOT NULL DEFAULT 'mock' CHECK (platform IN ('mock','windows','linux')), icon TEXT NOT NULL DEFAULT 'auto' CHECK (icon IN ('auto','desktop','laptop','macbook','mac','linux','windows','mini-pc','server','raspberry-pi','phone','tablet')))",
+			"INSERT INTO devices_v5(id,name,credential_hash,created_at,last_seen,revoked_at,platform,icon) SELECT id,name,credential_hash,created_at,last_seen,revoked_at,platform,icon FROM devices",
+			"DROP TABLE devices",
+			"ALTER TABLE devices_v5 RENAME TO devices",
+			"PRAGMA user_version=5",
+		} {
+			if _, err = tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		var integrity string
+		if err = tx.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
+			return errors.New("migration integrity check failed")
 		}
 	case schemaVersion:
 	default:

@@ -89,6 +89,9 @@ func runLinux() error {
 		fmt.Println("v" + agentVersion)
 		return nil
 	}
+	if os.Geteuid() == 0 {
+		return errors.New("run the agent as the logged-in user, not root")
+	}
 	if guiBuild == "1" && (len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--autostart") {
 		return runLinuxDesktop(len(os.Args) == 2)
 	}
@@ -157,6 +160,9 @@ func runLinux() error {
 		fmt.Println("AllMy Remote agent v" + agentVersion + ": presence only. Ctrl+C disconnects.")
 		return agent.RunWithTelemetry(ctx, state, http.DefaultClient, func(message string) { fmt.Println(message) }, telemetry.LinuxCollector())
 	case "unpair":
+		if err := setLinuxStartup(false); err != nil {
+			return errors.New("cannot disable local autostart; enrollment not removed")
+		}
 		if err := clearLinuxEnrollment(); err != nil {
 			return err
 		}

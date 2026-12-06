@@ -1,5 +1,7 @@
 # Automatic server preview updater (Sprint 3A.4.2b)
 
+**Schema transition note:** the candidate branch prepares a schema-5-only updater. The existing production schema-4 installation is unchanged. The historical bootstrap and transaction contract below still applies, with the expected schema set to 5 only after the separately approved [schema transition](schema-5-development.md). Never install the new updater against schema 4.
+
 This is a host-only Python standard-library updater inspired by the AllMy AI release state machine. The accepted registry publication is the trust boundary; this is not cryptographic provenance attestation. It consumes the single-platform linux/amd64 GHCR manifest from Sprint 3A.4.2a. No application dependency, database migration, remote desktop enablement or host installation is part of this change.
 
 ## Deployment contract

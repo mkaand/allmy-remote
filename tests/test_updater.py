@@ -6,6 +6,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import sqlite3
+import os
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "updater"))
 import updater as u
@@ -256,9 +259,9 @@ class UpdaterTests(unittest.TestCase):
                "Labels": {"org.opencontainers.image.source": u.SOURCE,
                           "org.opencontainers.image.version": release["version"],
                           "org.opencontainers.image.revision": release["revision"],
-                          "io.allmy.remote.release.sequence": str(release["sequence"]), "io.allmy.remote.schema": "4"}}}
+                          "io.allmy.remote.release.sequence": str(release["sequence"]), "io.allmy.remote.schema": str(u.EXPECTED_SCHEMA)}}}
         self.assertEqual(u.image_release(obj, release["digest"], release["config_digest"], "classic"), release)
-        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
+        obj["Config"]["Labels"]["io.allmy.remote.schema"] = "4"
         with self.assertRaisesRegex(RuntimeError, "schema"):
             u.image_release(obj, release["digest"], release["config_digest"], "classic")
 
@@ -289,7 +292,7 @@ class DockerIdentityTests(unittest.TestCase):
                                      "org.opencontainers.image.version": version,
                                      "org.opencontainers.image.revision": revision,
                                      "io.allmy.remote.release.sequence": str(seq),
-                                     "io.allmy.remote.schema": "4"}}}
+                                     "io.allmy.remote.schema": str(u.EXPECTED_SCHEMA)}}}
         container = {"Image": local}
         if kind == "containerd":
             obj["Descriptor"] = {"digest": digest, "mediaType": u.MEDIA_TYPES[0]}
@@ -436,7 +439,7 @@ class RetentionDockerTests(unittest.TestCase):
         if change == "reference":
             container["Config"]["Image"] = u.ref(retired)
         if change == "identity":
-            obj["Config"]["Labels"]["io.allmy.remote.schema"] = "5"
+            obj["Config"]["Labels"]["io.allmy.remote.schema"] = "4"
         with tempfile.TemporaryDirectory() as tmp:
             store = u.Store(Path(tmp))
             u.atomic_json(store.state, {"current": active, "previous": None})
@@ -584,6 +587,38 @@ class ComposeRegressionTests(unittest.TestCase):
                 mutate(cfg)
                 with self.assertRaises(RuntimeError):
                     self.contract(cfg)
+
+
+
+
+
+class SchemaFiveDatabaseTests(unittest.TestCase):
+    def test_live_schema_gate(self):
+        # Simulate the fixed service ownership in an isolated SQLite fixture;
+        # actual uid/gid and read-only systemd mount remain host acceptance.
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "core.sqlite"
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE operators (id INTEGER PRIMARY KEY)")
+                conn.execute("INSERT INTO operators VALUES (1)")
+                conn.execute("PRAGMA user_version=4")
+            os.chmod(root, 0o700)
+            os.chmod(path, 0o600)
+            original_lstat = Path.lstat
+
+            def owned_lstat(target):
+                st = original_lstat(target)
+                return SimpleNamespace(st_uid=65532, st_gid=65532, st_mode=st.st_mode)
+
+            with patch.object(Path, "lstat", owned_lstat):
+                with self.assertRaisesRegex(RuntimeError, "Unsupported live SQLite schema"):
+                    u.database(path, thorough=True, stopped=True)
+            with sqlite3.connect(path) as conn:
+                conn.execute("PRAGMA user_version=5")
+            with patch.object(Path, "lstat", owned_lstat):
+                u.database(path, thorough=True, stopped=True)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only, schema-4 preview updater. Install only after explicit bootstrap."""
+"""Host-only, schema-5 preview updater. Install only after explicit migration and bootstrap."""
 import argparse
 import fcntl
 import hashlib
@@ -23,6 +23,7 @@ SOURCE = "https://github.com/" + REPO
 PROJECT = "allmy-remote-preview"
 PORT = 18081
 VOLUME = PROJECT + "_preview-data"
+EXPECTED_SCHEMA = 5
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 SEQUENCE = re.compile(r"[1-9][0-9]{0,14}\Z")
@@ -85,7 +86,7 @@ def validate_release(value):
 
 
 def identity(release):
-    return {key: release[key] for key in ("version", "revision", "sequence")} | {"expected_schema": 4}
+    return {key: release[key] for key in ("version", "revision", "sequence")} | {"expected_schema": EXPECTED_SCHEMA}
 
 
 def ref(release):
@@ -282,7 +283,7 @@ def image_release(obj, digest, config_digest, store_kind):
     require(obj["Os"] == "linux" and obj["Architecture"] == "amd64", "Wrong image platform")
     require(obj["Config"]["User"] == "65532:65532" and obj["Config"]["Entrypoint"] == ["/allmy-remote"]
             and not obj["Config"].get("Cmd") and not obj["Config"].get("Volumes"), "Wrong image runtime identity")
-    require(labels.get("org.opencontainers.image.source") == SOURCE and labels.get("io.allmy.remote.schema") == "4", "Wrong source or schema")
+    require(labels.get("org.opencontainers.image.source") == SOURCE and labels.get("io.allmy.remote.schema") == str(EXPECTED_SCHEMA), "Wrong source or schema")
     seq = labels.get("io.allmy.remote.release.sequence", "")
     require(isinstance(seq, str) and SEQUENCE.fullmatch(seq), "Invalid image sequence")
     return validate_release({"digest": digest, "config_digest": config_digest,
@@ -406,7 +407,7 @@ def database(path, thorough=False, stopped=False):
     try:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
-        require(conn.execute("PRAGMA user_version").fetchone() == (4,), "Unsupported live SQLite schema")
+        require(conn.execute("PRAGMA user_version").fetchone() == (EXPECTED_SCHEMA,), "Unsupported live SQLite schema")
         if not clean_stopped:
             require(conn.execute("PRAGMA journal_mode").fetchone() == ("wal",), "SQLite WAL expected")
         require(conn.execute("SELECT count(*) FROM operators WHERE id=1").fetchone() == (1,), "Administrator missing")

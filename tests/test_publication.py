@@ -85,6 +85,18 @@ class PublicationTests(unittest.TestCase):
         publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV, lambda *_: None)
         self.assertEqual(len(events), 3)
 
+    def test_stage_does_not_change_discovery(self):
+        registry, anon, events = self.registries()
+        old = (ID, ID, MANIFEST_TYPES[0], b"previous")
+        registry.values["preview"] = old
+        publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV,
+                        lambda *_: None, promote=False)
+        self.assertEqual(events, ["sha-" + REV, "v0.2.0-preview.66"])
+        self.assertEqual(registry.get("preview"), old)
+        publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV,
+                        lambda *_: None)
+        self.assertEqual(events[-1], "preview")
+
     def test_private_or_conflicting_tags_fail_closed(self):
         registry, anon, events = self.registries()
         with self.assertRaises(RuntimeError):

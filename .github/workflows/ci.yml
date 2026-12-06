@@ -161,10 +161,46 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-agent:
+    name: Linux agent checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config
+      - name: Linux agent tests
+        run: |
+          go vet -mod=readonly -tags linuxdesktop ./cmd/agent
+          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/telemetry ./cmd/agent
+      - name: Linux amd64 agent build
+        run: |
+          set -euo pipefail
+          version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
+          test "$(./allmy-agent --version)" = "v$version"
+          sha256sum allmy-agent > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-linux-x64-preview
+          path: |
+            allmy-agent
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
   publish-preview:
     name: Publish verified GHCR preview
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
-    needs: [core, windows-agent]
+    needs: [core, windows-agent, linux-agent]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

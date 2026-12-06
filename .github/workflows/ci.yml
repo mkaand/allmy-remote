@@ -74,7 +74,9 @@ jobs:
           npx --no-install playwright install --with-deps chromium webkit
           npm test
       - name: Publication contract tests
-        run: python3 -m unittest discover -s tests -p test_publication.py -v
+        run: |
+          python3 -m unittest discover -s tests -p test_publication.py -v
+          python3 -m unittest discover -s tests -p test_agent_set.py -v
       - name: Updater state machine and Compose contract
         run: |
           python3 -m unittest discover -s tests -p test_updater.py -v
@@ -152,12 +154,20 @@ jobs:
           $actual = & .\allmy-agent.exe --version
           if ($LASTEXITCODE -ne 0 -or $actual -ne "v$version") { throw "Agent version mismatch" }
           Write-Host "Agent version: $actual"
+          $checksums = @("allmy-agent.exe", "allmy-remote.exe") | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant()
+            "$hash  $_"
+          }
+          $checksums | Set-Content -Encoding ascii SHA256SUMS
+          @("version=v$version", "revision=$env:GITHUB_SHA", "platform=windows/amd64") | Set-Content -Encoding ascii BUILD-INFO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: allmy-agent-windows-x64-preview
           path: |
             allmy-agent.exe
             allmy-remote.exe
+            SHA256SUMS
+            BUILD-INFO
           if-no-files-found: error
           retention-days: 7
 
@@ -191,6 +201,7 @@ jobs:
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote ./cmd/agent
           test "$(./allmy-remote --version)" = "v$version"
           sha256sum allmy-agent allmy-remote > SHA256SUMS
+          printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\n' "$version" "$GITHUB_SHA" > BUILD-INFO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: allmy-agent-linux-x64-preview
@@ -198,13 +209,43 @@ jobs:
             allmy-agent
             allmy-remote
             SHA256SUMS
+            BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+  agent-release-set:
+    name: Cross-platform agent release set
+    needs: [windows-agent, linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify all supported platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" > "$RUNNER_TEMP/agent-release.json"
+          cat "$RUNNER_TEMP/agent-release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-release-manifest
+          path: ${{ runner.temp }}/agent-release.json
           if-no-files-found: error
           retention-days: 7
 
   publish-preview:
     name: Publish verified GHCR preview
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
-    needs: [core, windows-agent, linux-agent]
+    needs: [core, windows-agent, linux-agent, agent-release-set]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

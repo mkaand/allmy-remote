@@ -69,6 +69,8 @@ The view-only development path uses DXGI capture, bounded JPEG frames, explicit 
 | Linux x64 (including Zorin OS) agent | Development preview; production enrollment not enabled |
 | Linux ARMv6 agent | Planned |
 
+Client CI produces matching Windows and Linux amd64 GUI and CLI artifacts, with checksums and a complete cross-platform release manifest. See the [current roadmap](docs/roadmap.md).
+
 ## Getting started
 
 ### Server: isolated local development

@@ -1,5 +1,48 @@
 # Roadmap
 
+## Current direction: cross-platform development (December 2026)
+
+Windows and Linux are developed in parallel from a shared agent core; Zorin OS
+is the Linux reference target. Windows remains a first-class platform.
+The following roadmap supersedes the original Windows-first sequence below.
+
+| Milestone | Deliverable | Status |
+| --- | --- | --- |
+| 3A.4 | Responsive dashboard, isolated viewer, automatic updater and retention | Accepted; production media disabled |
+| 3A.5a | Linux presence, native GTK3 GUI, shared enrollment, telemetry, tray, keyring, startup; Windows regression protection | Development; production schema transition and real-device acceptance pending |
+| 3A.5b | Shared media security, consent, session lifecycle, authenticated end-to-end confidentiality; Windows DXGI review and Linux portal/PipeWire feasibility | Next |
+| 3A.5c | Real Windows and Linux remote viewing from desktop and mobile browsers; authorized live dashboard preview; integrated resource and recovery checks | Planned; public enablement separately approved |
+| 3B | Authorized keyboard and mouse input on both platforms | Planned |
+| 4 | Universal Clipboard, explicit per-device consent; text first | Planned |
+| 6 | File transfer and file manager | Planned |
+| 7 | Terminal and device monitoring | Planned |
+| 8 | ARMv6 lightweight agent | Planned |
+| Later | Signed agent distribution and updates, mobile/PWA refinements | Planned |
+
+### Client release policy
+
+Every client build run must produce both Windows amd64 and Linux amd64
+GUI and CLI binaries, even if the change affects only one platform.
+All supported targets must use the same version and source revision.
+Each platform artifact carries SHA256SUMS and BUILD-INFO. The complete
+agent-release-manifest is produced only after all platform artifacts have
+passed their jobs and identity/checksum verification. An incomplete set is
+not a completed client release. A partial job rerun that creates mixed build
+attempts must not be treated as a unified release; rerun the entire workflow.
+New supported targets must be included in this gate.
+Preview artifacts are unsigned and do not constitute an approved production
+release or an automatic client update. Independent agent/server publication
+remains a future CI optimization.
+
+The dashboard's desktop placeholder is not a live preview when media is
+disabled. Windows already has local Diagnostics capture and isolated remote
+sender code. The next user-visible milestone is authorized real-device
+remote viewing, not cosmetic duplication of the placeholder. No capture
+outside an authorized session, no persistent screenshot history and no
+unattended capture are approved.
+
+## Historical roadmap (original design baseline)
+
 | Sprint | Deliverable | Status |
 | --- | --- | --- |
 | 0 | Architecture, threat model, technical specification, repository bootstrap | Design baseline complete |

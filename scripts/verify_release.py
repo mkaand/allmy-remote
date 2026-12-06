@@ -32,7 +32,7 @@ def expected(revision, sequence):
     require(REVISION.fullmatch(revision), "Invalid revision")
     require(SEQUENCE.fullmatch(sequence), "Invalid release sequence")
     return {"version": "0.2.0-preview." + sequence, "revision": revision,
-            "sequence": int(sequence), "expected_schema": 4}
+            "sequence": int(sequence), "expected_schema": 5}
 
 
 def ci_identity():

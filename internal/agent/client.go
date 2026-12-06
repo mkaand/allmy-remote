@@ -58,11 +58,19 @@ func client(base *http.Client) *http.Client {
 }
 
 func Enroll(ctx context.Context, origin, grant string, base *http.Client) (State, error) {
+	return EnrollPlatform(ctx, origin, grant, "windows", base)
+}
+
+// EnrollPlatform preserves the shared HTTPS enrollment contract for native agents.
+func EnrollPlatform(ctx context.Context, origin, grant, platform string, base *http.Client) (State, error) {
+	if platform != "windows" && platform != "linux" {
+		return State{}, errors.New("unsupported agent platform")
+	}
 	origin, err := Origin(origin)
 	if err != nil || !token(grant, 32) {
 		return State{}, errors.New("invalid server or enrollment grant")
 	}
-	body, _ := json.Marshal(map[string]string{"grant": grant, "platform": "windows"})
+	body, _ := json.Marshal(map[string]string{"grant": grant, "platform": platform})
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", origin+"/api/v1/enrollment/exchange", bytes.NewReader(body))
@@ -89,7 +97,7 @@ func Enroll(ctx context.Context, origin, grant string, base *http.Client) (State
 		return State{}, errors.New("invalid enrollment response")
 	}
 	s := State{Origin: origin, ID: result.ID, Credential: result.Credential}
-	if result.Platform != "windows" || !s.Valid() {
+	if result.Platform != platform || !s.Valid() {
 		return State{}, errors.New("invalid enrollment identity")
 	}
 	return s, nil

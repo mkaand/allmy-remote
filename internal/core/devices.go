@@ -240,7 +240,7 @@ func (d *DeviceRegistry) exchange(w http.ResponseWriter, r *http.Request) {
 	if input.Platform == "" {
 		input.Platform = "mock"
 	}
-	if input.Platform != "mock" && input.Platform != "windows" {
+	if input.Platform != "mock" && input.Platform != "windows" && input.Platform != "linux" {
 		status(w, 400, "invalid_platform")
 		return
 	}
@@ -544,9 +544,9 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		d.mu.Unlock()
 	}()
 	var protocols []string
-	if platform == "windows" {
+	if platform == "windows" || platform == "linux" {
 		protocols = []string{telemetry.Protocol}
-		if d.media != nil && d.media.localRequest(r) {
+		if platform == "windows" && d.media != nil && d.media.localRequest(r) {
 			protocols = []string{media.ControlProtocol, telemetry.Protocol}
 		}
 	}

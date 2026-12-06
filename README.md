@@ -66,8 +66,10 @@ The view-only development path uses DXGI capture, bounded JPEG frames, explicit 
 | Windows 11 x64 | Native presence/telemetry agent, GUI and CLI |
 | Desktop Chromium / WebKit browsers | Responsive dashboard tested in CI |
 | iPhone / tablet browsers | Dashboard accepted on reference devices |
-| Linux x64 (including Zorin OS) agent | Planned |
+| Linux x64 (including Zorin OS) agent | Development preview; production enrollment not enabled |
 | Linux ARMv6 agent | Planned |
+
+Client CI produces matching Windows and Linux amd64 GUI and CLI artifacts, with checksums and a complete cross-platform release manifest. See the [current roadmap](docs/roadmap.md).
 
 ## Getting started
 

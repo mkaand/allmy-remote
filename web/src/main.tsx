@@ -98,7 +98,7 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
   return <article className="panel device" aria-label={device.name}>
     <div className="device-head">
       <div className="device-icon"><DeviceIcon value={device.icon} platform={device.platform} /></div>
-      <div className="device-name"><h3>{device.name}</h3><p>{device.platform === "windows" ? "Windows · Agent preview" : "Mock device · Preview"}</p></div>
+      <div className="device-name"><h3>{device.name}</h3><p>{device.platform === "windows" ? "Windows · Agent preview" : device.platform === "linux" ? "Linux · Agent preview" : "Mock device · Preview"}</p></div>
       <span className={"status " + device.status}><span aria-hidden="true" className="dot" />{device.status}</span>
     </div>
     <p className="last-seen">Last seen: {lastSeen}</p>

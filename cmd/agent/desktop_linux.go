@@ -1,0 +1,328 @@
+//go:build linux && cgo && linuxdesktop
+
+package main
+
+/*
+#cgo pkg-config: gtk+-3.0 ayatana-appindicator3-0.1
+#include "desktop_linux.h"
+*/
+import "C"
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"unsafe"
+
+	"github.com/mkaand/allmy-remote/internal/agent"
+	"github.com/mkaand/allmy-remote/internal/telemetry"
+	"golang.org/x/sys/unix"
+)
+
+//go:embed branding/logo.png
+var linuxLightLogo []byte
+
+//go:embed branding/logo-dark.png
+var linuxDarkLogo []byte
+
+var guiBuild = "0"
+
+type desktopEvent struct {
+	kind   string
+	state  agent.State
+	exists bool
+	text   string
+	err    error
+}
+
+func cbool(value bool) C.int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func desktopInit() bool {
+	return C.desktop_init((*C.uchar)(unsafe.Pointer(&linuxLightLogo[0])), C.size_t(len(linuxLightLogo)), (*C.uchar)(unsafe.Pointer(&linuxDarkLogo[0])), C.size_t(len(linuxDarkLogo))) != 0
+}
+
+func desktopText(value string, apply func(*C.char)) {
+	raw := C.CString(value)
+	defer C.free(unsafe.Pointer(raw))
+	apply(raw)
+}
+
+func desktopStatus(message string) {
+	desktopText(message, func(raw *C.char) { C.desktop_set_status(raw) })
+}
+
+func desktopApplyTheme(mode string) {
+	desktopText(mode, func(raw *C.char) { C.desktop_apply_theme(raw) })
+}
+
+func runLinuxDesktop(auto bool) error {
+	if os.Geteuid() == 0 {
+		return errors.New("run the desktop agent as the logged-in user, not root")
+	}
+	lock, err := lockLinuxAgent()
+	if err != nil {
+		return err
+	}
+	defer unix.Close(lock)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !desktopInit() {
+		return errors.New("GTK desktop session unavailable")
+	}
+	defer C.desktop_destroy()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	events := make(chan desktopEvent, 32)
+	publish := func(event desktopEvent) {
+		events <- event
+		C.desktop_wake()
+	}
+	go func() {
+		<-ctx.Done()
+		select {
+		case events <- desktopEvent{kind: "exit"}:
+			C.desktop_wake()
+		default:
+		}
+	}()
+	mode := loadLinuxTheme()
+	desktopApplyTheme(mode)
+	startupEnabled, startupErr := linuxStartupEnabled()
+	C.desktop_set_startup(cbool(startupEnabled))
+	var state agent.State
+	var ready, busy, running, quitting bool
+	var cancel context.CancelFunc
+	refresh := func() {
+		C.desktop_set_state(cbool(ready), cbool(state.Valid()), cbool(busy), cbool(running))
+	}
+	load := func() {
+		busy = true
+		ready = false
+		desktopStatus("Loading protected enrollment…")
+		refresh()
+		go func() {
+			s, exists, err := loadLinuxEnrollment()
+			publish(desktopEvent{kind: "loaded", state: s, exists: exists, err: err})
+		}()
+	}
+	connect := func() {
+		if !ready || busy || !state.Valid() || quitting {
+			return
+		}
+		work, workCancel := context.WithCancel(ctx)
+		cancel = workCancel
+		busy, running = true, true
+		desktopStatus("Connecting…")
+		refresh()
+		s := state
+		go func() {
+			err := agent.RunWithTelemetry(work, s, http.DefaultClient, func(message string) {
+				publish(desktopEvent{kind: "status", text: message})
+			}, telemetry.LinuxCollector())
+			publish(desktopEvent{kind: "stopped", err: err})
+		}()
+	}
+	quit := func() {
+		quitting = true
+		if cancel != nil {
+			cancel()
+		}
+		if busy {
+			desktopStatus("Stopping…")
+		}
+	}
+	load()
+	for {
+		for draining := true; draining; {
+			select {
+			case event := <-events:
+				switch event.kind {
+				case "exit":
+					quit()
+				case "loaded":
+					busy = false
+					ready = event.err == nil
+					state = event.state
+					if event.err != nil {
+						desktopStatus(event.err.Error())
+					} else if event.exists {
+						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
+						desktopStatus("Paired; disconnected.")
+						if auto && startupEnabled && startupErr == nil && !quitting {
+							connect()
+						}
+					} else {
+						desktopStatus("Not paired. Use a one-time enrollment grant.")
+					}
+					auto = false
+					if startupErr != nil && event.err == nil {
+						desktopStatus("Autostart entry unavailable; verify configuration.")
+					}
+				case "paired":
+					busy = false
+					if event.err != nil {
+						ready = false
+						desktopStatus(event.err.Error())
+					} else {
+						state = event.state
+						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
+						desktopStatus("Paired; disconnected.")
+					}
+				case "unpaired":
+					busy = false
+					if event.err != nil {
+						ready = false
+						desktopStatus(event.err.Error())
+					} else {
+						state = agent.State{}
+						startupEnabled = false
+						startupErr = nil
+						C.desktop_set_startup(0)
+						desktopStatus("Local enrollment removed. Revoke the device in the dashboard.")
+					}
+				case "status":
+					if !quitting {
+						desktopStatus(event.text)
+					}
+				case "stopped":
+					busy, running = false, false
+					if cancel != nil {
+						cancel()
+						cancel = nil
+					}
+					if event.err != nil {
+						desktopStatus(event.err.Error())
+					} else {
+						desktopStatus("Disconnected.")
+					}
+				}
+				refresh()
+			default:
+				draining = false
+			}
+		}
+		if ctx.Err() != nil && !quitting {
+			quit()
+		}
+		if quitting && !busy {
+			return nil
+		}
+		for action := C.desktop_next_action(); action != 0; action = C.desktop_next_action() {
+			if quitting {
+				continue
+			}
+			switch action {
+			case C.ACTION_PAIR:
+				if !ready || busy || state.Valid() {
+					continue
+				}
+				origin, err := agent.Origin(C.GoString(C.desktop_server()))
+				grant := C.GoString(C.desktop_grant())
+				C.desktop_clear_grant()
+				if err != nil || grant == "" {
+					desktopStatus("Enter a valid HTTPS origin and enrollment grant.")
+					continue
+				}
+				busy = true
+				desktopStatus("Pairing…")
+				refresh()
+				go func() {
+					s, err := agent.EnrollPlatform(ctx, origin, grant, "linux", http.DefaultClient)
+					if err == nil {
+						err = saveLinuxEnrollment(s)
+						if err != nil {
+							err = errors.New("Enrollment issued but secure storage failed; revoke the new device in the dashboard.")
+						}
+					}
+					publish(desktopEvent{kind: "paired", state: s, err: err})
+				}()
+			case C.ACTION_CONNECT:
+				connect()
+			case C.ACTION_DISCONNECT:
+				if cancel != nil {
+					cancel()
+					desktopStatus("Disconnecting…")
+				}
+			case C.ACTION_RELOAD:
+				if !busy && !ready {
+					load()
+				}
+			case C.ACTION_UNPAIR:
+				if ready && !busy && state.Valid() && C.desktop_confirm_unpair() != 0 {
+					busy = true
+					refresh()
+					go func() {
+						err := setLinuxStartup(false)
+						if err == nil {
+							err = clearLinuxEnrollment()
+						}
+						publish(desktopEvent{kind: "unpaired", err: err})
+					}()
+				}
+			case C.ACTION_STARTUP:
+				if !ready || busy || !state.Valid() {
+					C.desktop_set_startup(cbool(startupEnabled))
+					continue
+				}
+				enabled := C.desktop_startup() != 0
+				if err := setLinuxStartup(enabled); err != nil {
+					C.desktop_set_startup(cbool(startupEnabled))
+					desktopStatus("Could not change autostart: " + err.Error())
+				} else {
+					startupEnabled = enabled
+					startupErr = nil
+				}
+			case C.ACTION_THEME:
+				next := C.GoString(C.desktop_theme())
+				if err := saveLinuxTheme(next); err != nil {
+					desktopStatus("Could not save appearance preference.")
+				} else {
+					mode = next
+				}
+				desktopApplyTheme(mode)
+			case C.ACTION_SYSTEM_THEME:
+				if mode == "auto" {
+					desktopApplyTheme(mode)
+				}
+			case C.ACTION_HIDE:
+				if C.desktop_hide() == 0 {
+					desktopStatus("System tray unavailable; keeping the window visible.")
+				}
+			case C.ACTION_SHOW:
+				C.desktop_show()
+			case C.ACTION_EXIT:
+				quit()
+			}
+		}
+		if quitting && !busy {
+			return nil
+		}
+		C.desktop_wait()
+	}
+}
+
+func linuxDesktopSmoke() error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !desktopInit() {
+		return errors.New("GTK initialization failed")
+	}
+	defer C.desktop_destroy()
+	desktopApplyTheme("light")
+	desktopApplyTheme("dark")
+	desktopApplyTheme("auto")
+	desktopStatus(fmt.Sprintf("AllMy Remote v%s", agentVersion))
+	C.desktop_set_state(1, 0, 0, 0)
+	return nil
+}

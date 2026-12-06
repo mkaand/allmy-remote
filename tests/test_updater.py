@@ -391,17 +391,44 @@ class DockerIdentityTests(unittest.TestCase):
 class RetentionDockerTests(unittest.TestCase):
     """Exercise the actual deletion guard with modeled daemon responses."""
 
-    def exercise(self, kind="classic", change=None):
+    def exercise(self, kind="classic", change=None, digest_tag=False, host_fixture=False):
         fixture = DockerIdentityTests()
         retired, obj, _ = fixture.fixture(71, kind)
         active, _, _ = fixture.fixture(67, kind)
-        obj["RepoTags"] = []
+        if host_fixture:
+            # Exact reference fields reported by actual Docker 29.10.1
+            # containerd inspection in Codex #027 (not a full inspect dump).
+            retired = {"digest": "sha256:db392d5fd4add15835bf33b6a94e7b8b1a6570dd042733c123bc40c8f2108301",
+                       "config_digest": "sha256:aa915de1e38e01eb8950a78236a4da3fa4b4f0181c0a771262966c5da8853e4f",
+                       "local_image_id": "sha256:db392d5fd4add15835bf33b6a94e7b8b1a6570dd042733c123bc40c8f2108301",
+                       "image_store": "containerd", "revision": "15b7aca4623c004db309b81f7a1c3a6a222a2ea8",
+                       "version": "0.2.0-preview.73", "sequence": 73}
+            obj["Id"] = retired["local_image_id"]
+            obj["Descriptor"]["digest"] = retired["digest"]
+            obj["RepoDigests"] = [u.ref(retired)]
+            obj["Config"]["Labels"].update({
+                "org.opencontainers.image.revision": retired["revision"],
+                "org.opencontainers.image.version": retired["version"],
+                "io.allmy.remote.release.sequence": "73"})
+        obj["RepoTags"] = [u.ref(retired)] if digest_tag else []
         cid = "c" * 64
         container = {"Id": cid, "Image": active["local_image_id"],
                      "Config": {"Image": u.ref(active)}}
         change = change or ""
         if change == "tag":
-            obj["RepoTags"] = ["other:keep"]
+            obj["RepoTags"].append("other:keep")
+        if change == "same_repo_tag":
+            obj["RepoTags"].append(u.IMAGE + ":preview")
+        if change == "other_digest_tag":
+            obj["RepoTags"] = ["other/repo@" + retired["digest"]]
+        if change == "different_digest_tag":
+            obj["RepoTags"] = [u.ref(active)]
+        if change == "duplicate_digest_tag":
+            obj["RepoTags"] = [u.ref(retired), u.ref(retired)]
+        if change == "malformed_tags":
+            obj["RepoTags"] = u.ref(retired)
+        if change == "classic_digest_tag":
+            obj["RepoTags"] = [u.ref(retired)]
         if change == "alias":
             obj["RepoDigests"].append("other/repo@" + retired["digest"])
         if change == "used":
@@ -460,6 +487,16 @@ class RetentionDockerTests(unittest.TestCase):
         for kind in ("classic", "containerd"):
             with self.subTest(kind=kind):
                 self.exercise(kind)
+
+    def test_containerd_reported_immutable_repotag(self):
+        self.exercise("containerd", digest_tag=True, host_fixture=True)
+
+    def test_containerd_digest_tag_does_not_allow_extra_references(self):
+        for change in ("tag", "same_repo_tag", "other_digest_tag", "different_digest_tag",
+                       "duplicate_digest_tag", "malformed_tags", "alias", "used", "reference"):
+            with self.subTest(change=change):
+                self.exercise("containerd", change=change, digest_tag=True, host_fixture=True)
+        self.exercise("classic", change="classic_digest_tag")
 
     def test_cleanup_guard_rejects_unsafe_targets(self):
         for change in ("tag", "alias", "used", "reference", "identity", "store",

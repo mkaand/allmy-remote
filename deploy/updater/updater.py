@@ -501,7 +501,12 @@ class Runtime:
         obj = inspected[0]
         require(image_release(obj, retired["digest"], retired["config_digest"], retired["image_store"]) == retired,
                 "Cleanup release identity drift")
-        require(obj.get("RepoTags") in (None, []) and obj.get("RepoDigests") == [target],
+        # Docker 29 containerd may expose the sole immutable reference in
+        # both RepoTags and RepoDigests. This is not an additional tag.
+        tags = obj.get("RepoTags")
+        require((tags in (None, []) or
+                 (retired["image_store"] == "containerd" and tags == [target]))
+                and obj.get("RepoDigests") == [target],
                 "Cleanup image has additional references")
         ids = self.run(["ps", "--all", "--quiet", "--no-trunc"]).split()
         require(len(set(ids)) == len(ids) and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in ids),

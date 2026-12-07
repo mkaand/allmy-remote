@@ -319,6 +319,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
 function App() {
   const theme = useThemeAdapter();
   const [state, setState] = useState<SessionState>("checking");
+  const [serverVersion, setServerVersion] = useState("Checking version…");
   const [initialDevices, setInitialDevices] = useState<Device[] | null>(null);
   const [logoutError, setLogoutError] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
@@ -339,6 +340,17 @@ function App() {
     void checkSession(controller.signal);
     return () => controller.abort();
   }, [checkSession]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.version(controller.signal).then(({version}) => {
+      if (controller.signal.aborted) return;
+      setServerVersion(/^\d+\.\d+\.\d+-preview\.[1-9]\d*$/.test(version)
+        ? "v" + version : version === "development" ? "Development build" : "Version unavailable");
+    }).catch(() => {
+      if (!controller.signal.aborted) setServerVersion("Version unavailable");
+    });
+    return () => controller.abort();
+  }, []);
   async function logout() {
     setLoggingOut(true);
     setLogoutError("");
@@ -364,7 +376,7 @@ function App() {
     {state === "unavailable" && <section className="panel"><p role="alert">Server unavailable.</p><button onClick={() => void checkSession()}>Retry</button></section>}
     {state === "signed-out" && <Login onLogin={signedIn} />}
     {state === "signed-in" && <Dashboard onUnauthorized={unauthorized} initialDevices={initialDevices} />}
-    <footer>AllMy Remote · Sprint 3A.4 · Development preview</footer>
+    <footer>AllMy Remote · {serverVersion}</footer>
   </main>;
 }
 

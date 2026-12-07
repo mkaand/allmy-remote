@@ -4,9 +4,10 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from publish_preview import MANIFEST_TYPES, manifest_identity, publish_aliases
+from publish_preview import MANIFEST_TYPES, manifest_identity, publish_aliases, previous_sequence, IMAGE
 from verify_release import SOURCE, check_image, expected, require_classic_store
 
 REV = "a" * 40
@@ -84,6 +85,24 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(events, ["sha-" + REV, "v0.2.0-preview.66", "preview"])
         publish_aliases(registry, anon, CANDIDATE, IDENTITY, lambda: REV, lambda *_: None)
         self.assertEqual(len(events), 3)
+
+    def test_automatic_publication_rejects_previous_schema_mismatch(self):
+        previous = CANDIDATE
+        image = {"Id": previous[1], "Os": "linux", "Architecture": "amd64",
+                 "RepoDigests": [IMAGE + "@" + previous[0]], "Config": {"Labels": {
+                     "org.opencontainers.image.source": SOURCE,
+                     "org.opencontainers.image.version": "0.2.0-preview.65",
+                     "io.allmy.remote.release.sequence": "65",
+                     "io.allmy.remote.schema": "5",
+                 }}}
+        with patch("publish_preview.check_ci_store"), patch("publish_preview.subprocess.run"), \
+                patch("publish_preview.subprocess.check_output") as output:
+            output.return_value = json.dumps([image])
+            previous_sequence(previous, IDENTITY)
+            image["Config"]["Labels"]["io.allmy.remote.schema"] = "4"
+            output.return_value = json.dumps([image])
+            with self.assertRaisesRegex(RuntimeError, "Cannot establish previous preview identity"):
+                previous_sequence(previous, IDENTITY)
 
     def test_stage_does_not_change_discovery(self):
         registry, anon, events = self.registries()

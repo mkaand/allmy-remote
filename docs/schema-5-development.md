@@ -1,4 +1,6 @@
-# Schema 5 transition (owner approval required)
+# Historical schema 4 to 5 transition (owner approval required)
+
+The reference deployment completed this transition and accepted the schema-5 updater and monotonic timer. This is the historical migration sequence, not the procedure for new installs. The temporary promotion workflow has been retired after acceptance; any remaining schema-4 installation requires a separately reviewed migration and must not automatically consume schema-5 images. See [fresh installation](self-hosted-installation.md).
 
 Production remains schema 4 until a separately approved maintenance operation.
 Normal server startup refuses existing schema 1–4; a fresh database initializes

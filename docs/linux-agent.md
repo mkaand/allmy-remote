@@ -24,10 +24,7 @@ Development commands:
 ./allmy-agent unpair
 ```
 
-Pairing requires a Linux-capable server. The current schema-4 production server
-rejects Linux enrollment. Do not test pairing against production until the
-server contract and separately approved database migration are ready. The
-existing host updater must continue rejecting incompatible schemas.
+Pairing requires a schema-5 Linux-capable server. Release 84 supports Linux enrollment; synthetic protocol acceptance passed. Physical Zorin acceptance is still pending. Schema-4 servers reject Linux enrollment.
 
 The native GTK3 desktop executable is `allmy-remote`. It shares the CLI
 enrollment and exclusive lock, exposes Pair, Connect, Disconnect, Unpair,
@@ -43,6 +40,4 @@ no compiler is required. The GUI smoke test runs under Xvfb without reading
 credentials or connecting to a server. Real Zorin tray rendering, keyring
 operations, theme behavior and login autostart require hardware acceptance.
 
-Schema 5 and Linux backend support are development-only. See
-[schema-5-development.md](schema-5-development.md); production publication
-is gated pending the separately approved migration and host updater work.
+Schema 5 is the current accepted server contract. See [fresh self-hosted installation](self-hosted-installation.md) for a new server; older databases require an explicit reviewed migration.

@@ -153,6 +153,7 @@ def previous_sequence(previous, identity):
     require(obj["Id"] == previous[1] and obj.get("Descriptor") is None
             and obj["Os"] == "linux" and obj["Architecture"] == "amd64" and ref in obj.get("RepoDigests", [])
             and labels.get("org.opencontainers.image.source") == SOURCE
+            and labels.get("io.allmy.remote.schema") == str(identity["expected_schema"])
             and re.fullmatch(r"[1-9][0-9]{0,14}", seq)
             and labels.get("org.opencontainers.image.version") == "0.2.0-preview." + seq,
             "Cannot establish previous preview identity")
@@ -164,9 +165,9 @@ def main():
             and os.environ.get("GITHUB_REF") == "refs/heads/master"
             and os.environ.get("GITHUB_REPOSITORY") == REPO, "Not an authorized master publication")
     identity = ci_identity()
-    # Schema 5 may be staged under immutable aliases, never discovered by
-    # the old schema-4 updater. Promotion is a separate explicit workflow.
-    require(identity["expected_schema"] == 5, "Unexpected migration release schema")
+    # Routine publication is restricted to the accepted schema 5 boundary.
+    # A future schema transition needs its own separately reviewed release gate.
+    require(identity["expected_schema"] == 5, "Unsupported automatic publication schema")
     if current_master() != identity["revision"]:
         print("STALE_MASTER: publication skipped; discovery unchanged")
         return
@@ -196,8 +197,8 @@ def main():
                 same_image(anonymous, candidate[0], candidate)
             except (RuntimeError, OSError, ValueError):
                 raise RuntimeError("Public package access not verified. Check GHCR visibility and rerun only the failed publication job; preview unchanged.") from None
-            publish_aliases(registry, anonymous, candidate, identity, current_master, previous_sequence, promote=False)
-            print("GHCR_STAGED PASS discovery=unchanged version=v" + identity["version"] + " revision=" + identity["revision"]
+            publish_aliases(registry, anonymous, candidate, identity, current_master, previous_sequence)
+            print("GHCR_PUBLICATION PASS version=v" + identity["version"] + " revision=" + identity["revision"]
                   + " digest=" + candidate[0] + " image_id=" + image_id)
         finally:
             if old_config is None:

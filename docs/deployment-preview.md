@@ -1,6 +1,6 @@
 # Isolated development preview
 
-This is not a production deployment. It has one administrator, one active operator session and mock devices only. Do not expose its HTTP port through a public proxy, public DNS route, or public firewall rule. No native agent, remote desktop, file management, terminal, clipboard or MFA is available yet.
+This guide is for isolated local development, not a persistent Internet-facing deployment. For a new schema-5 self-hosted server and optional automatic updater, see [fresh self-hosted installation](self-hosted-installation.md). Native Windows and Linux presence clients exist; production remote media, input, file management, terminal, clipboard and MFA remain unavailable. Do not expose the isolated preview port publicly.
 
 ## Prerequisites and isolation
 
@@ -17,11 +17,11 @@ This is not a production deployment. It has one administrator, one active operat
 
 ## Manual acceptance after isolated deployment
 
-1. Access from the approved local path, sign in with the initialized administrator. Expected: dashboard, empty or actual mock-only registry.
+1. Access from the approved local path, sign in with the initialized administrator. Expected: dashboard, empty or authorized device registry.
 2. Toggle the AllMy light/dark switch and Auto; reload. Expected: manual choice persists and Auto follows the system.
 3. Verify mobile-width layout without horizontal overflow; real iPhone Safari is a separate acceptance step when a private access method is available.
 4. Generate a mock enrollment grant; expected: single-use secret and five-minute expiration. Only pass to an authorized test client. Do not paste secrets in issues or chat transcripts.
-5. Verify online/offline and revoke with an authorized mock client if one is available; CI already tests these paths. Native Windows acceptance is Sprint 2.
+5. Verify online/offline and revoke with an authorized mock client if one is available; CI already tests these paths. Native Windows and Linux hardware acceptance is separate from CI.
 6. Sign out; expected: login screen and protected API returns unauthorized.
 7. Verify service restart, volume persistence, no public bind, and measured idle CPU/RAM on the actual deployment. Report measurements, not assumptions.
 

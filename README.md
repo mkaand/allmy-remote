@@ -150,11 +150,14 @@ A verified GHCR publication and digest pinning protect release identity within t
 | Core, device enrollment and Windows presence/telemetry | Accepted |
 | Sprint 3A.2–3A.4: isolated capture, relay, viewer and adaptive dashboard | Implementation complete; media security/real-device acceptance pending |
 | Sprint 3A.4.2: GHCR publication and automatic updater | Production accepted |
-| Sprint 3A.5: real-device security, confidentiality and end-to-end acceptance | Next |
+| Sprint 3A.5a: cross-platform foundation | Schema 5 and updater accepted; hardware acceptance pending |
+| Sprint 3A.5b: media security | Next |
+| Sprint 3A.5c: live remote desktop | Planned |
 | Sprint 3B: separately authorized keyboard and mouse input | Planned |
 | Sprint 4: universal clipboard | Planned |
-| Linux presence agent | Implemented; hardware acceptance pending |
-| File transfer, terminal and signed agent updates | Planned |
+| Sprint 5: zero-touch client updates and digital signing | Planned; owner approved |
+| Sprints 6–8: file transfer, terminal and ARMv6 | Planned |
+| Sprints 9–11: mobile/PWA, performance and security | Planned |
 
 Synthetic CI workloads do not establish real-device sustained performance or end-to-end display latency. The earlier local-preview performance acceptance remains partial. See the [roadmap](docs/roadmap.md) for historical milestone details.
 

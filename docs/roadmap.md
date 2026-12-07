@@ -9,15 +9,22 @@ The following roadmap supersedes the original Windows-first sequence below.
 | Milestone | Deliverable | Status |
 | --- | --- | --- |
 | 3A.4 | Responsive dashboard, isolated viewer, automatic updater and retention | Accepted; production media disabled |
-| 3A.5a | Linux presence, native GTK3 GUI, shared enrollment, telemetry, tray, keyring, startup; Windows regression protection | Development; production schema transition and real-device acceptance pending |
+| 3A.5a | Linux presence, native GTK3 GUI, shared enrollment, telemetry, tray, keyring, startup; Windows regression protection | Schema 5 migration and updater accepted; release 86 published; real-device acceptance pending |
 | 3A.5b | Shared media security, consent, session lifecycle, authenticated end-to-end confidentiality; Windows DXGI review and Linux portal/PipeWire feasibility | Next |
 | 3A.5c | Real Windows and Linux remote viewing from desktop and mobile browsers; authorized live dashboard preview; integrated resource and recovery checks | Planned; public enablement separately approved |
 | 3B | Authorized keyboard and mouse input on both platforms | Planned |
 | 4 | Universal Clipboard, explicit per-device consent; text first | Planned |
+| 5 | Zero-touch client updates and digitally signed distribution, Windows/Linux | Planned; owner approved |
 | 6 | File transfer and file manager | Planned |
 | 7 | Terminal and device monitoring | Planned |
 | 8 | ARMv6 lightweight agent | Planned |
-| Later | Signed agent distribution and updates, mobile/PWA refinements | Planned |
+| 9 | Mobile and PWA refinements | Planned |
+| 10 | Performance optimization | Planned |
+| 11 | Security hardening | Planned |
+
+### Sprint 5: zero-touch client updates (owner-approved)
+
+After initial installation, routine approved client releases must be discovered, downloaded, verified, installed and restarted automatically without user interaction, elevation prompts or manual file replacement. Windows and Linux remain first-class platforms. Use a trusted signed release manifest, signed distribution, cryptographic hash checks, platform/version/revision identity, monotonic version policy and authenticated trust/key rotation. Reject tampered, unsigned, replayed or incomplete releases. Preserve pairing credentials, device identity, settings and startup preferences; defer replacement while an authorized remote session is active, and safely resume after it ends. Use transactional replacement and automatic recovery/rollback to a verified compatible release on failure; do not weaken OS security or silently escalate privileges. Expose update state in the agent/dashboard. The installation layout, signing/key lifecycle, retry/recovery behavior and safe update protocol require separate design and acceptance before implementation. Current CI artifacts remain unsigned and manual installation only.
 
 ### Client release policy
 

@@ -337,12 +337,14 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 	p.mu.Lock()
 	err := p.err
 	p.mu.Unlock()
-	if err != nil && !errors.Is(err, context.Canceled) {
-		if p.remote != nil {
-			alert(u.hwnd, "Remote view session ended.", false)
+	if p.remote != nil {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			u.report("Connected; remote view ended.")
 		} else {
-			alert(u.hwnd, "Local preview ended: "+err.Error(), false)
+			u.report("Connected; presence active.")
 		}
+	} else if err != nil && !errors.Is(err, context.Canceled) {
+		alert(u.hwnd, "Local preview ended: "+err.Error(), false)
 	}
 }
 
@@ -357,17 +359,25 @@ func (u *nativeUI) openPreview() {
 }
 
 // openRemotePreview starts an authorized paired-device view without a prompt.
-// The existing visible Stop window and desktop/session safety gates remain.
+// A red tray status and Stop menu replace the old foreground window.
+// Desktop/session safety gates remain.
 func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
-	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
+	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
 		return
 	}
 	u.openCapture(parent, run)
 }
 
 func (u *nativeUI) openCapture(parent context.Context, remote func(context.Context, func() bool) error) {
+	warn := func(message string) {
+		if remote != nil {
+			u.report(message)
+		} else {
+			alert(u.hwnd, message, false)
+		}
+	}
 	if parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
-		alert(u.hwnd, "Active unlocked local console required.", false)
+		warn("Active unlocked local console required.")
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -378,22 +388,22 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 	atom, _, _ := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc)))
 	if atom == 0 {
 		cancel()
-		alert(u.hwnd, "Cannot create local preview class.", false)
+		warn("Cannot create local preview class.")
 		return
 	}
 	var work uiRect
 	workOK, _, _ := user32.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&work)), 0)
-	if workOK == 0 || work.Right-work.Left < int32(360*u.dpi/96) || work.Bottom-work.Top < int32(240*u.dpi/96) {
+	if remote == nil && (workOK == 0 || work.Right-work.Left < int32(360*u.dpi/96) || work.Bottom-work.Top < int32(240*u.dpi/96)) {
 		cancel()
 		user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wc.ClassName)), u.instance)
-		alert(u.hwnd, "Local preview needs a visible desktop work area.", false)
+		warn("Local preview needs a visible desktop work area.")
 		return
 	}
 	w, h := min(780*u.dpi/96, int(work.Right-work.Left)), min(530*u.dpi/96, int(work.Bottom-work.Top))
 	x, y := int(work.Left)+(int(work.Right-work.Left)-w)/2, int(work.Top)+(int(work.Bottom-work.Top)-h)/2
 	if remote != nil {
-		w, h = min(380*u.dpi/96, int(work.Right-work.Left)), min(220*u.dpi/96, int(work.Bottom-work.Top))
-		x, y = int(work.Right)-w, int(work.Bottom)-h
+		// Hidden ordinary window receives session/display/power events.
+		w, h, x, y = 1, 1, 0, 0
 	}
 	title := "AllMy Remote | Local Preview"
 	if remote != nil {
@@ -403,18 +413,20 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 	if p.hwnd == 0 {
 		cancel()
 		user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wc.ClassName)), u.instance)
-		alert(u.hwnd, "Cannot create local preview window.", false)
+		warn("Cannot create local preview window.")
 		return
 	}
 	fail := func() {
 		cancel()
 		p.destroy()
-		alert(u.hwnd, "Local preview could not establish required window and safety notifications.", false)
+		warn("Local preview could not establish required window and safety notifications.")
 	}
-	p.button, _, _ = user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide("Stop"))), 0x50010000, 0, 0, 0, 0, p.hwnd, previewStop, u.instance, 0)
-	if p.button == 0 {
-		fail()
-		return
+	if remote == nil {
+		p.button, _, _ = user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(wide("BUTTON"))), uintptr(unsafe.Pointer(wide("Stop"))), 0x50010000, 0, 0, 0, 0, p.hwnd, previewStop, u.instance, 0)
+		if p.button == 0 {
+			fail()
+			return
+		}
 	}
 	ok, _, _ := wtsAPI.NewProc("WTSRegisterSessionNotification").Call(p.hwnd, 0)
 	p.registered = ok != 0
@@ -433,17 +445,28 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 		return
 	}
 	u.preview = p
-	p.layout()
-	show(p.hwnd, true)
-	user32.NewProc("UpdateWindow").Call(p.hwnd)
-	visible, _, _ := user32.NewProc("IsWindowVisible").Call(p.hwnd)
+	visible := uintptr(0)
+	if remote != nil {
+		if u.notify(1, "Remote view active") {
+			visible = 1
+		}
+	} else {
+		p.layout()
+		show(p.hwnd, true)
+		user32.NewProc("UpdateWindow").Call(p.hwnd)
+		visible, _, _ = user32.NewProc("IsWindowVisible").Call(p.hwnd)
+	}
 	if visible == 0 || p.stopping || ctx.Err() != nil || !localDesktop() {
 		close(p.done)
 		u.finishPreview(p)
 		return
 	}
-	p.lastAt = time.Now()
-	p.lastCPU, _, p.cpuValid, _ = processSample()
+	if remote == nil {
+		p.lastAt = time.Now()
+		p.lastCPU, _, p.cpuValid, _ = processSample()
+	} else {
+		u.report("Connected; remote view active.")
+	}
 	u.refresh()
 	go p.run(ctx)
 }
@@ -482,14 +505,16 @@ func previewProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				return 0
 			}
 		case 0x0005:
-			if wparam == 1 {
-				u.stopPreview()
-			} else {
-				p.layout()
+			if p.remote == nil {
+				if wparam == 1 {
+					u.stopPreview()
+				} else {
+					p.layout()
+				}
 			}
 			return 0
 		case 0x0018:
-			if wparam == 0 {
+			if wparam == 0 && p.remote == nil {
 				u.stopPreview()
 			}
 		case 0x0011, 0x0016: // query/end session
@@ -512,7 +537,7 @@ func previewProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 					if !p.stopping {
 						visible, _, _ := user32.NewProc("IsWindowVisible").Call(hwnd)
 						iconic, _, _ := user32.NewProc("IsIconic").Call(hwnd)
-						if visible == 0 || iconic != 0 || !localDesktop() {
+						if !localDesktop() || (p.remote == nil && (visible == 0 || iconic != 0)) || (p.remote != nil && !u.tray) {
 							u.stopPreview()
 						} else if p.remote == nil {
 							p.sample()

@@ -9,7 +9,7 @@ The GTK agent probes the local unlocked Wayland login and the desktop portal's
 monitor-sharing support without requesting permission. If unavailable at
 connect time, it remains a presence agent; reconnect after resolving the
 desktop session. The CLI remains presence-only. The desktop agent automatically accepts authenticated paired-device offers
-and exposes a separate Stop window before obtaining the media grant. After successful encrypted
+and sets a sharing indicator before obtaining the media grant. After successful encrypted
 viewer proof, the screen-cast source creates a transient portal session,
 requests one monitor, starts native selection/consent, and consumes only the
 portal-provided PipeWire remote FD and authorized node. It never connects to
@@ -20,7 +20,7 @@ after validating geometry, pitch, offsets and mapped lengths, and feeds the
 existing synchronous encoder. Invalid buffers, portal closure, cancellation,
 PipeWire failure and an inactive/locked/remote login terminate capture. The
 GNOME/Wayland lock behavior and Stop visibility require real-hardware
-verification. The GTK keep-above hint is not a guarantee on Wayland.
+verification. The desktop portal retains its native permission and sharing indicators. The agent uses its existing status and, where available, attention tray icon and Stop menu.
 
 ## Proxy activation contract
 
@@ -86,3 +86,15 @@ server authorization.
 
 Remote input, clipboard, permanent OS permission restore,
 and automatic signed client updates are outside this milestone.
+
+## Windows view indicator and display power
+
+The remote view uses a red notification-area icon and Stop remote view menu,
+not a foreground dialog. A hidden Win32 event window retains the existing
+session, display and power cancellation checks. Local diagnostics retain the
+visible local preview. Remote errors are reported in the normal agent status
+instead of modal dialogs. The capture worker requests display availability
+only during an active session using SetThreadExecutionState; it clears the
+request on exit. This is not a guarantee of capture with a disconnected,
+physically powered-off or incompatible display. Real hardware acceptance is
+required.

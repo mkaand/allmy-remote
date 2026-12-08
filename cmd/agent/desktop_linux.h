@@ -13,7 +13,8 @@ static GtkWidget *window, *logo, *status, *server_entry, *grant_entry;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
-static GtkWidget *remote_window, *remote_label, *remote_stop;
+static GtkWidget *menu_remote_stop;
+static gboolean remote_active;
 static AppIndicator *indicator;
 static GSettings *system_settings;
 static GQueue actions = G_QUEUE_INIT;
@@ -164,12 +165,15 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     add_menu(menu, "Show AllMy Remote", ACTION_SHOW);
     menu_connect = add_menu(menu, "Connect", ACTION_CONNECT);
     menu_disconnect = add_menu(menu, "Disconnect", ACTION_DISCONNECT);
+    menu_remote_stop = add_menu(menu, "Stop remote view", ACTION_REMOTE_STOP);
+    gtk_widget_set_sensitive(menu_remote_stop, FALSE);
     add_menu(menu, "Exit", ACTION_EXIT);
     gtk_widget_show_all(menu);
     indicator = app_indicator_new("allmy-remote", "computer", APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
     if (indicator) {
         g_signal_connect(indicator, "connection-changed", G_CALLBACK(indicator_connection), NULL);
         app_indicator_set_menu(indicator, GTK_MENU(menu));
+        app_indicator_set_attention_icon_full(indicator, "dialog-error", "Remote view active");
         app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
         watcher_id = g_bus_watch_name(G_BUS_TYPE_SESSION, "org.kde.StatusNotifierWatcher",
             G_BUS_NAME_WATCHER_FLAGS_NONE, watcher_appeared, watcher_vanished, NULL, NULL);
@@ -247,54 +251,22 @@ static int desktop_next_action(void) {
 }
 static void desktop_wait(void) { g_main_context_iteration(NULL, TRUE); }
 static void desktop_wake(void) { g_main_context_wakeup(g_main_context_default()); }
-// This independent window stays visible throughout consent and sharing.
-// Wayland compositors may ignore keep-above; native portal sharing indicators
-// remain authoritative as well. Hiding, minimizing or closing is a Stop.
-static gboolean remote_delete(GtkWidget *widget, GdkEvent *event, gpointer data) {
-    (void)widget; (void)event; (void)data;
-    queue_action(ACTION_REMOTE_STOP);
-    return TRUE;
-}
-static gboolean remote_state(GtkWidget *widget, GdkEventWindowState *event, gpointer data) {
-    (void)widget; (void)data;
-    if (remote_window && (event->new_window_state & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN)))
-        queue_action(ACTION_REMOTE_STOP);
-    return FALSE;
-}
-static void remote_unmap(GtkWidget *widget, gpointer data) {
-    (void)widget; (void)data;
-    if (remote_window) queue_action(ACTION_REMOTE_STOP);
-}
+// The compositor's native ScreenCast indicator remains authoritative.
+// Use the existing tray and main status instead of a second popup.
 static int desktop_remote_open(void) {
-    if (remote_window) return 0;
-    remote_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - STOP sharing");
-    gtk_window_set_keep_above(GTK_WINDOW(remote_window), TRUE);
-    gtk_window_set_resizable(GTK_WINDOW(remote_window), FALSE);
-    gtk_window_set_deletable(GTK_WINDOW(remote_window), TRUE);
-    g_signal_connect(remote_window, "delete-event", G_CALLBACK(remote_delete), NULL);
-    g_signal_connect(remote_window, "window-state-event", G_CALLBACK(remote_state), NULL);
-    g_signal_connect(remote_window, "unmap", G_CALLBACK(remote_unmap), NULL);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_container_set_border_width(GTK_CONTAINER(box), 20);
-    gtk_container_add(GTK_CONTAINER(remote_window), box);
-    remote_label = gtk_label_new("Authorized paired-device view.\nSelect a monitor if required by the operating system.\nStop to end sharing.");
-    gtk_label_set_line_wrap(GTK_LABEL(remote_label), TRUE);
-    gtk_box_pack_start(GTK_BOX(box), remote_label, FALSE, FALSE, 0);
-    remote_stop = add_button(box, "Stop sharing", ACTION_REMOTE_STOP);
-    gtk_widget_set_can_default(remote_stop, TRUE);
-    gtk_widget_grab_default(remote_stop);
-    gtk_widget_show_all(remote_window);
-    gtk_widget_grab_focus(remote_stop);
-    gtk_window_present(GTK_WINDOW(remote_window));
-    return gtk_widget_get_mapped(remote_window);
+    if (remote_active) return 0;
+    remote_active = TRUE;
+    gtk_widget_set_sensitive(menu_remote_stop, TRUE);
+    if (indicator) app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ATTENTION);
+    desktop_set_status("Connected; remote view active.");
+    return 1;
 }
 static void desktop_remote_close(void) {
-    if (!remote_window) return;
-    GtkWidget *old = remote_window;
-    remote_window = NULL;
-    gtk_widget_destroy(old);
-    remote_label = remote_stop = NULL;
+    if (!remote_active) return;
+    remote_active = FALSE;
+    gtk_widget_set_sensitive(menu_remote_stop, FALSE);
+    if (indicator) app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
+    desktop_set_status("Connected; presence active.");
 }
 static void desktop_destroy(void) {
     desktop_remote_close();

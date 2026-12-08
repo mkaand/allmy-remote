@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"runtime"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/capture"
@@ -91,9 +92,24 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 		if err != nil {
 			return err
 		}
-		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary, secret)
+		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, runRemotePrimary, secret)
 	})
 	if u.preview == nil || u.preview.remote == nil {
 		clear(secret)
 	}
+}
+
+
+// The execution-state request is thread-scoped. Keep it on the capture
+// worker only, release it on every exit, and do not change the power plan.
+func runRemotePrimary(ctx context.Context, consume func(capture.Frame) error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const continuous = 0x80000000
+	const displayRequired = 0x00000002
+	state := kernel32.NewProc("SetThreadExecutionState")
+	if previous, _, _ := state.Call(continuous | displayRequired); previous != 0 {
+		defer state.Call(continuous)
+	}
+	return capture.RunPrimary(ctx, consume)
 }

@@ -179,6 +179,9 @@ static int desktop_init(const unsigned char *light, size_t light_size,
 static void desktop_set_status(const char *message) {
     gtk_label_set_text(GTK_LABEL(status), message);
 }
+static void desktop_set_keyring_action(const char *label) {
+    gtk_button_set_label(GTK_BUTTON(reload_button), label);
+}
 static void desktop_set_state(int ready, int paired, int busy, int connected) {
     gtk_widget_set_sensitive(server_entry, ready && !paired && !busy);
     gtk_widget_set_sensitive(grant_entry, ready && !paired && !busy);

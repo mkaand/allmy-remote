@@ -128,7 +128,7 @@ func runLinux() error {
 	defer stop()
 	switch os.Args[1] {
 	case "pair":
-		_, exists, err := loadLinuxEnrollment()
+		_, exists, err := loadLinuxEnrollmentContext(ctx)
 		if err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func runLinux() error {
 		}
 		fmt.Println("Paired. Run the agent explicitly to connect.")
 	case "run":
-		state, exists, err := loadLinuxEnrollment()
+		state, exists, err := loadLinuxEnrollmentContext(ctx)
 		if err != nil {
 			return err
 		}
@@ -160,6 +160,9 @@ func runLinux() error {
 		fmt.Println("AllMy Remote agent v" + agentVersion + ": presence only. Ctrl+C disconnects.")
 		return agent.RunWithTelemetry(ctx, state, http.DefaultClient, func(message string) { fmt.Println(message) }, telemetry.LinuxCollector())
 	case "unpair":
+		if _, _, err := loadLinuxEnrollmentContext(ctx); err != nil {
+			return err
+		}
 		if err := setLinuxStartup(false); err != nil {
 			return errors.New("cannot disable local autostart; enrollment not removed")
 		}

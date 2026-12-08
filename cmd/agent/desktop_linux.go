@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
@@ -102,17 +103,40 @@ func runLinuxDesktop(auto bool) error {
 	C.desktop_set_startup(cbool(startupEnabled))
 	var state agent.State
 	var ready, busy, running, quitting bool
-	var cancel context.CancelFunc
+	var cancel, cancelKeyring context.CancelFunc
+	var keyringErr error
+	var retryTimer *time.Timer
+	retries := 0
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}()
 	refresh := func() {
 		C.desktop_set_state(cbool(ready), cbool(state.Valid()), cbool(busy), cbool(running))
+		desktopText(keyringActionLabel(keyringErr), func(raw *C.char) { C.desktop_set_keyring_action(raw) })
 	}
-	load := func() {
+	load := func(interactive bool) {
+		if retryTimer != nil {
+			retryTimer.Stop()
+			retryTimer = nil
+		}
+		work, workCancel := context.WithCancel(ctx)
+		cancelKeyring = workCancel
+		previousErr := keyringErr
 		busy = true
 		ready = false
 		desktopStatus("Loading protected enrollment…")
 		refresh()
 		go func() {
-			s, exists, err := loadLinuxEnrollment()
+			defer workCancel()
+			if action, ok := keyringPromptAction(previousErr); interactive && ok {
+				if err := prepareLinuxKeyring(work, action); err != nil {
+					publish(desktopEvent{kind: "loaded", err: err})
+					return
+				}
+			}
+			s, exists, err := loadLinuxEnrollmentContext(work)
 			publish(desktopEvent{kind: "loaded", state: s, exists: exists, err: err})
 		}()
 	}
@@ -135,6 +159,12 @@ func runLinuxDesktop(auto bool) error {
 	}
 	quit := func() {
 		quitting = true
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+		if cancelKeyring != nil {
+			cancelKeyring()
+		}
 		if cancel != nil {
 			cancel()
 		}
@@ -142,7 +172,7 @@ func runLinuxDesktop(auto bool) error {
 			desktopStatus("Stopping…")
 		}
 	}
-	load()
+	load(false)
 	for {
 		for draining := true; draining; {
 			select {
@@ -150,12 +180,28 @@ func runLinuxDesktop(auto bool) error {
 				switch event.kind {
 				case "exit":
 					quit()
+				case "retry-keyring":
+					if auto && !ready && !busy && !quitting {
+						load(false)
+					}
 				case "loaded":
+					cancelKeyring = nil
 					busy = false
+					keyringErr = event.err
 					ready = event.err == nil
 					state = event.state
 					if event.err != nil {
 						desktopStatus(event.err.Error())
+						if auto && startupEnabled && startupErr == nil && !quitting && keyringRetryAllowed(event.err, retries) {
+							retries++
+							retryTimer = time.AfterFunc(10*time.Second, func() {
+								select {
+								case events <- desktopEvent{kind: "retry-keyring"}:
+									C.desktop_wake()
+								case <-ctx.Done():
+								}
+							})
+						}
 					} else if event.exists {
 						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
 						desktopStatus("Paired; disconnected.")
@@ -165,7 +211,9 @@ func runLinuxDesktop(auto bool) error {
 					} else {
 						desktopStatus("Not paired. Use a one-time enrollment grant.")
 					}
-					auto = false
+					if event.err == nil {
+						auto = false
+					}
 					if startupErr != nil && event.err == nil {
 						desktopStatus("Autostart entry unavailable; verify configuration.")
 					}
@@ -173,6 +221,7 @@ func runLinuxDesktop(auto bool) error {
 					busy = false
 					if event.err != nil {
 						ready = false
+						keyringErr = event.err
 						desktopStatus(event.err.Error())
 					} else {
 						state = event.state
@@ -183,6 +232,7 @@ func runLinuxDesktop(auto bool) error {
 					busy = false
 					if event.err != nil {
 						ready = false
+						keyringErr = event.err
 						desktopStatus(event.err.Error())
 					} else {
 						state = agent.State{}
@@ -238,6 +288,14 @@ func runLinuxDesktop(auto bool) error {
 				desktopStatus("Pairing…")
 				refresh()
 				go func() {
+					_, exists, err := loadLinuxEnrollmentContext(ctx)
+					if err == nil && exists {
+						err = errors.New("Existing protected enrollment; retry keyring access.")
+					}
+					if err != nil {
+						publish(desktopEvent{kind: "paired", err: err})
+						return
+					}
 					s, err := agent.EnrollPlatform(ctx, origin, grant, "linux", http.DefaultClient)
 					if err == nil {
 						err = saveLinuxEnrollment(s)
@@ -256,14 +314,17 @@ func runLinuxDesktop(auto bool) error {
 				}
 			case C.ACTION_RELOAD:
 				if !busy && !ready {
-					load()
+					load(true)
 				}
 			case C.ACTION_UNPAIR:
 				if ready && !busy && state.Valid() && C.desktop_confirm_unpair() != 0 {
 					busy = true
 					refresh()
 					go func() {
-						err := setLinuxStartup(false)
+						_, _, err := loadLinuxEnrollmentContext(ctx)
+						if err == nil {
+							err = setLinuxStartup(false)
+						}
 						if err == nil {
 							err = clearLinuxEnrollment()
 						}

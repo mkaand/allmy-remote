@@ -209,3 +209,25 @@ func TestMediaSenderRejectsInvalidStart(t *testing.T) {
 		t.Fatal("invalid activation allowed capture")
 	}
 }
+
+func TestSecureSenderRejectsWrongProof(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.SecureProtocol}})
+		if err != nil { return }
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = conn.Write(ctx, websocket.MessageBinary, make([]byte, media.ProofSize))
+	}))
+	defer server.Close()
+	state := State{Origin: server.URL, ID: syntheticToken(16), Credential: syntheticToken(32)}
+	grant := MediaGrant{Session: syntheticToken(32), Ticket: syntheticToken(32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	called := false
+	err := RunSecureMediaSender(ctx, state, grant, server.Client(), func() bool { return true }, func(context.Context, func(capture.Frame) error) error {
+		called = true
+		return nil
+	}, bytes.Repeat([]byte{7}, media.SecretSize))
+	if err == nil || called { t.Fatal("invalid viewer proof allowed capture") }
+}

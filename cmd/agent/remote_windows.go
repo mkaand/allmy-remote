@@ -6,6 +6,7 @@ import (
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/capture"
+	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 type remoteUIOffer struct {
@@ -53,7 +54,7 @@ func (u *nativeUI) dispatchRemoteOffer() {
 	if offer == nil {
 		return
 	}
-	if u.remotePrompt || u.preview != nil || u.exiting || offer.ctx.Err() != nil || !u.busy || u.cancel == nil || !u.state.Valid() {
+	if !offer.request.Secure() || u.remotePrompt || u.preview != nil || u.exiting || offer.ctx.Err() != nil || !u.busy || u.cancel == nil || !u.state.Valid() {
 		close(offer.done)
 		return
 	}
@@ -77,8 +78,11 @@ func (u *nativeUI) requestRemoteView(parent context.Context, approve func(contex
 	if approve == nil || !u.busy || u.cancel == nil || !u.state.Valid() {
 		return
 	}
+	secret, err := media.NewMediaSecret()
+	if err != nil { return }
 	state := u.state
-	u.openRemotePreview(parent, func(ctx context.Context, allowed func() bool) error {
+	u.openRemotePreview(parent, media.MediaCode(secret), func(ctx context.Context, allowed func() bool) error {
+		defer clear(secret[:])
 		if ctx.Err() != nil || !allowed() {
 			return context.Canceled
 		}
@@ -86,6 +90,7 @@ func (u *nativeUI) requestRemoteView(parent context.Context, approve func(contex
 		if err != nil {
 			return err
 		}
-		return agent.RunMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary)
+		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary, secret[:])
 	})
+	if u.preview == nil || u.preview.remote == nil { clear(secret[:]) }
 }

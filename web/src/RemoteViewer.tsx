@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-
-const MAX_PAYLOAD = 1 << 20;
-const HEADER = 20;
+import { createSecureViewer } from "./MediaCrypto";
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 // Only the baseline, 8-bit JPEG emitted by the current native encoder is
@@ -46,20 +44,6 @@ export function jpegGeometry(bytes: Uint8Array): [number, number] | null {
   return null;
 }
 
-function parseFrame(buffer: ArrayBuffer, previous: bigint) {
-  if (buffer.byteLength <= HEADER || buffer.byteLength > HEADER + MAX_PAYLOAD) return null;
-  const v = new DataView(buffer);
-  if (v.getUint8(0) !== 65 || v.getUint8(1) !== 77 || v.getUint8(2) !== 1 || v.getUint8(3) !== 0) return null;
-  const sequence = v.getBigUint64(4);
-  const width = v.getUint16(12), height = v.getUint16(14);
-  const length = v.getUint32(16);
-  if (sequence <= previous || width < 1 || width > 1280 || height < 1 || height > 720 || length !== buffer.byteLength - HEADER) return null;
-  const jpeg = new Uint8Array(buffer, HEADER);
-  const geometry = jpegGeometry(jpeg);
-  if (!geometry || geometry[0] !== width || geometry[1] !== height) return null;
-  return {sequence, width, height, jpeg};
-}
-
 function acknowledge(ws: WebSocket, sequence: bigint) {
   const ack = new DataView(new ArrayBuffer(12));
   ack.setUint8(0, 65); ack.setUint8(1, 77); ack.setUint8(2, 1); ack.setUint8(3, 1);
@@ -74,15 +58,25 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
   const stopRef = useRef<() => void>(() => {});
   const [status, setStatus] = useState("Waiting for local approval…");
   const [expanded, setExpanded] = useState(false);
+  const [needCode, setNeedCode] = useState(false);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const submitCode = useRef<(value: string) => void>(() => {});
   useEffect(() => {
     const ctrl = new AbortController();
     let session = "", ws: WebSocket | undefined, timer: number | undefined;
     let url = "", image: HTMLImageElement | undefined;
-    let decoding = false, previous = 0n, stopped = false;
+    let decoding = false, stopped = false;
+    let secure: Awaited<ReturnType<typeof createSecureViewer>> | undefined;
+    let resolveCode: ((value: string | null) => void) | undefined;
     function stop(notify = true) {
       if (stopped) return;
       stopped = true;
       ctrl.abort();
+      resolveCode?.(null); resolveCode = undefined;
+      submitCode.current = () => {};
+      if (codeInput.current) codeInput.current.value = "";
+      secure?.close(); secure = undefined;
+      if (notify) setNeedCode(false);
       if (timer !== undefined) window.clearTimeout(timer);
       if (image) { image.onload = image.onerror = null; image.src = ""; image = undefined; }
       if (url) { URL.revokeObjectURL(url); url = ""; }
@@ -100,31 +94,38 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", pagehide);
     function connect(ticket: string) {
-      if (stopped || !TOKEN.test(ticket)) { stop(); return; }
-      const socket = new WebSocket("wss://" + location.host + "/api/v1/media/viewer", "allmy.media.v1");
+      if (stopped || !secure || !TOKEN.test(ticket)) { stop(); return; }
+      const socket = new WebSocket("wss://" + location.host + "/api/v1/media/viewer", "allmy.media.v2");
       ws = socket;
       socket.binaryType = "arraybuffer";
       timer = window.setTimeout(() => stop(), 15000);
       socket.onopen = () => {
-        if (stopped || socket.protocol !== "allmy.media.v1") { stop(); return; }
+        if (stopped || !secure || socket.protocol !== "allmy.media.v2") { stop(); return; }
         if (timer !== undefined) window.clearTimeout(timer);
         timer = undefined;
         socket.send(JSON.stringify({session, ticket}));
+        socket.send(secure.proof);
+        secure.proof.fill(0);
         setStatus("Connecting to approved session…");
       };
       socket.onclose = socket.onerror = () => stop();
-      socket.onmessage = event => {
+      socket.onmessage = async event => {
         // A conforming relay waits for ACK before sending again. Terminate
         // rather than enqueue a second unacknowledged or malformed message.
-        if (stopped || decoding || !(event.data instanceof ArrayBuffer)) { stop(); return; }
-        const frame = parseFrame(event.data, previous);
-        if (!frame || !canvas.current) { stop(); return; }
+        if (stopped || !secure || decoding || !(event.data instanceof ArrayBuffer)) { stop(); return; }
         if (timer !== undefined) window.clearTimeout(timer);
         decoding = true;
         timer = window.setTimeout(() => stop(), 2500);
+        let frame;
+        try { frame = await secure.open(event.data); } catch { stop(); return; }
+        const geometry = jpegGeometry(frame.jpeg);
+        if (stopped || !canvas.current || !geometry || geometry[0] !== frame.width || geometry[1] !== frame.height) {
+          frame.jpeg.fill(0); stop(); return;
+        }
         const img = new Image();
         image = img;
-        url = URL.createObjectURL(new Blob([frame.jpeg.slice().buffer], {type: "image/jpeg"}));
+        url = URL.createObjectURL(new Blob([frame.jpeg], {type: "image/jpeg"}));
+        frame.jpeg.fill(0);
         img.onerror = () => stop();
         img.onload = () => {
           if (stopped || !canvas.current || img.naturalWidth !== frame.width || img.naturalHeight !== frame.height) { stop(); return; }
@@ -136,15 +137,14 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
             const context = target.getContext("2d", {alpha: false});
             if (!context) { stop(); return; }
             context.drawImage(img, 0, 0);
-            previous = frame.sequence;
             URL.revokeObjectURL(url); url = "";
             img.onload = img.onerror = null;
             image = undefined;
             decoding = false;
             if (timer !== undefined) window.clearTimeout(timer);
             timer = undefined;
-            acknowledge(socket, previous);
-            setStatus("Live · View only");
+            acknowledge(socket, frame.sequence);
+            setStatus("Live · Encrypted view only");
           } catch { stop(); }
         };
         img.src = url;
@@ -168,6 +168,23 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
         if (!TOKEN.test(result.session)) { stop(); return; }
         session = result.session;
         if (stopped) { void api.mediaStop(session).catch(() => {}); return; }
+        setStatus("Enter the one-time code from the local device, then approve on that device.");
+        setNeedCode(true);
+        timer = window.setTimeout(() => stop(), 60000);
+        const code = await new Promise<string | null>(resolve => {
+          resolveCode = resolve;
+          submitCode.current = value => resolve(value);
+        });
+        resolveCode = undefined;
+        submitCode.current = () => {};
+        if (stopped || code === null) return;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        setNeedCode(false);
+        const derived = await createSecureViewer(code, session);
+        if (stopped) { derived.close(); return; }
+        secure = derived;
+        setStatus("Waiting for local approval…");
         void poll();
       } catch { if (!stopped) stop(); }
     }
@@ -182,6 +199,16 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
   return <section className={"remote-view" + (expanded ? " remote-expanded" : "")} aria-label="Remote desktop viewer">
     <div className="remote-screen"><canvas ref={canvas} width={1} height={1} aria-label="Authorized desktop image" /></div>
     <p role="status" className="small">{status}</p>
+    {needCode && <form onSubmit={event => {
+      event.preventDefault();
+      if (!codeInput.current) return;
+      const code = codeInput.current.value.trim();
+      codeInput.current.value = "";
+      submitCode.current(code);
+    }}>
+      <label>One-time view code<input ref={codeInput} type="password" autoComplete="off" spellCheck={false} maxLength={22} required pattern="[A-Za-z0-9_-]{22}" /></label>
+      <button type="submit">Verify code</button>
+    </form>}
     <div className="actions">
       <button type="button" onClick={() => setExpanded(v => !v)}>{expanded ? "Reduce" : "Expand"}</button>
       <button type="button" className="danger" onClick={() => stopRef.current()}>Stop view</button>

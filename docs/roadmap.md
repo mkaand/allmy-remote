@@ -9,8 +9,8 @@ The following roadmap supersedes the original Windows-first sequence below.
 | Milestone | Deliverable | Status |
 | --- | --- | --- |
 | 3A.4 | Responsive dashboard, isolated viewer, automatic updater and retention | Accepted; production media disabled |
-| 3A.5a | Linux presence, native GTK3 GUI, shared enrollment, telemetry, tray, keyring, startup; Windows regression protection | Schema 5 migration and updater accepted; release 86 published; real-device acceptance pending |
-| 3A.5b | Shared media security, consent, session lifecycle, authenticated end-to-end confidentiality; Windows DXGI review and Linux portal/PipeWire feasibility | Next |
+| 3A.5a | Linux presence, native GTK3 GUI, shared enrollment, telemetry, tray, keyring, startup; Windows regression protection | Accepted: server 89, Linux agent 89.1, pairing, telemetry, reboot autostart, native unlock and tray integration; owner waived cold boot. Locked OS keyring may need explicit unlock; visual theme/tray inspection not performed. |
+| 3A.5b | Shared media security, consent, session lifecycle, authenticated end-to-end confidentiality; Windows DXGI review and Linux portal/PipeWire feasibility | Isolated v2 encrypted sender/relay/viewer implementation; CI and real-device acceptance pending |
 | 3A.5c | Real Windows and Linux remote viewing from desktop and mobile browsers; authorized live dashboard preview; integrated resource and recovery checks | Planned; public enablement separately approved |
 | 3B | Authorized keyboard and mouse input on both platforms | Planned |
 | 4 | Universal Clipboard, explicit per-device consent; text first | Planned |

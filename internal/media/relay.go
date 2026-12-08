@@ -52,10 +52,12 @@ type frameQueue struct {
 	pending chan packet
 }
 
-func newFrameQueue() *frameQueue {
+func newFrameQueue() *frameQueue { return newFrameQueueSize(MaxMessageSize) }
+
+func newFrameQueueSize(size int) *frameQueue {
 	q := &frameQueue{free: make(chan []byte, FrameBuffers), pending: make(chan packet, 1)}
 	for i := range q.buffers {
-		q.buffers[i] = make([]byte, MaxMessageSize)
+		q.buffers[i] = make([]byte, size)
 		q.free <- q.buffers[i]
 	}
 	return q
@@ -63,7 +65,7 @@ func newFrameQueue() *frameQueue {
 
 func (q *frameQueue) release(p packet) {
 	clear(p.data)
-	q.free <- p.data[:MaxMessageSize]
+	q.free <- p.data[:cap(p.data)]
 }
 
 // Single producer and single consumer. A displaced packet is never in flight.
@@ -112,7 +114,7 @@ func (r *frameRate) allow(now time.Time) bool {
 // Read a complete binary message into caller-owned bounded storage. The
 // idle wait for a new message may be indefinite; ping enforces liveness.
 // Once a message begins, cancellation bounds fragmented-message reads.
-func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSize int) (int, error) {
+func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSize int, secure bool) (int, error) {
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	kind, reader, err := conn.Reader(readCtx)
@@ -129,11 +131,15 @@ func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSi
 	}
 	n := headerSize
 	if headerSize == HeaderSize {
-		h, err := ParseHeader(buf[:HeaderSize])
+		parse := ParseHeader
+		if secure { parse = ParseSecureHeader }
+		h, err := parse(buf[:HeaderSize])
 		if err != nil {
 			return 0, err
 		}
 		n += int(h.Length)
+		if secure { n += TagSize }
+		if n > len(buf) { return 0, ErrFrame }
 		if _, err := io.ReadFull(reader, buf[HeaderSize:n]); err != nil {
 			return 0, err
 		}
@@ -145,7 +151,7 @@ func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSi
 	return n, nil
 }
 
-func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue) {
+func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue, secure bool) {
 	var sequence Sequence
 	var rate frameRate
 	for {
@@ -155,11 +161,13 @@ func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue) {
 			return
 		case buf = <-q.free:
 		}
-		n, err := readMessage(ctx, agent, buf, HeaderSize)
+		n, err := readMessage(ctx, agent, buf, HeaderSize, secure)
 		if err != nil || ctx.Err() != nil || !rate.allow(time.Now()) {
 			return
 		}
-		h, _, err := ParseFrame(buf[:n])
+		parse := ParseFrame
+		if secure { parse = ParseSecureFrame }
+		h, _, err := parse(buf[:n])
 		if err != nil || !sequence.Accept(h.Sequence) {
 			return
 		}
@@ -170,7 +178,7 @@ func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue) {
 func readViewer(ctx context.Context, viewer *websocket.Conn, expected *atomic.Uint64, ack chan<- struct{}) {
 	var buf [AckSize]byte
 	for {
-		if _, err := readMessage(ctx, viewer, buf[:], AckSize); err != nil {
+		if _, err := readMessage(ctx, viewer, buf[:], AckSize, false); err != nil {
 			return
 		}
 		n, ok := parseAck(buf[:])
@@ -240,21 +248,23 @@ func keepAlive(ctx context.Context, conn *websocket.Conn) {
 
 // Any worker exit cancels every other worker. No media history, decoding,
 // transcoding or unbounded queue. CloseNow is owned by the Hub after joining.
-func runPair(parent context.Context, agent, viewer *websocket.Conn) {
+func runPair(parent context.Context, agent, viewer *websocket.Conn, secure bool) {
 	if parent.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	agent.SetReadLimit(MaxMessageSize)
+	size := MaxMessageSize
+	if secure { size = SecureMaxMessageSize }
+	agent.SetReadLimit(int64(size))
 	viewer.SetReadLimit(AckSize)
-	q := newFrameQueue()
+	q := newFrameQueueSize(size)
 	defer q.clear()
 	var expected atomic.Uint64
 	ack := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	for _, work := range []func(){
-		func() { readAgent(ctx, agent, q) },
+		func() { readAgent(ctx, agent, q, secure) },
 		func() { readViewer(ctx, viewer, &expected, ack) },
 		func() { writeViewer(ctx, viewer, q, &expected, ack) },
 		func() { keepAlive(ctx, agent) },

@@ -13,6 +13,7 @@ const ControlProtocol = "allmy.control.media.v1"
 type Offer struct {
 	Session       string `json:"session"`
 	ConnectionKey string `json:"connection_key"`
+	Secure bool `json:"secure,omitempty"`
 }
 
 // IsolatedOrigin is deliberately narrower than the normal HTTPS origin.

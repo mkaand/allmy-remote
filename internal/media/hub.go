@@ -14,6 +14,7 @@ type pair struct {
 	session Session
 	agent   *websocket.Conn
 	viewer  *websocket.Conn
+	secure  bool
 }
 
 // Hub owns an isolated media manager and the accepted sockets handed to it.
@@ -34,6 +35,19 @@ func NewHub() *Hub {
 }
 
 func (h *Hub) Request(b Binding) (Session, error) {
+	return h.request(b, false) // legacy loopback fixture only
+}
+
+func (h *Hub) RequestSecure(b Binding) (Session, error) {
+	return h.request(b, true)
+}
+
+func (p *pair) protocol() string {
+	if p.secure { return SecureProtocol }
+	return Protocol
+}
+
+func (h *Hub) request(b Binding, secure bool) (Session, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -53,7 +67,7 @@ func (h *Hub) Request(b Binding) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	p := &pair{session: s}
+	p := &pair{session: s, secure: secure}
 	h.pairs[s.ID] = p
 	h.workers.Add(1)
 	go h.run(p)
@@ -73,7 +87,7 @@ func (h *Hub) AttachAgent(id, device string, generation uint64, token string, co
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p := h.pairs[id]
-	if h.closed || p == nil || p.agent != nil || conn == nil || conn.Subprotocol() != Protocol {
+	if h.closed || p == nil || p.agent != nil || conn == nil || conn.Subprotocol() != p.protocol() {
 		return Session{}, ErrDenied
 	}
 	s, err := h.manager.AttachAgent(id, device, generation, token)
@@ -87,7 +101,7 @@ func (h *Hub) AttachViewer(id, operator, token string, conn *websocket.Conn) (Se
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p := h.pairs[id]
-	if h.closed || p == nil || p.viewer != nil || conn == nil || conn.Subprotocol() != Protocol {
+	if h.closed || p == nil || p.viewer != nil || conn == nil || conn.Subprotocol() != p.protocol() {
 		return Session{}, ErrDenied
 	}
 	s, err := h.manager.AttachViewer(id, operator, token)
@@ -168,12 +182,32 @@ func (h *Hub) run(p *pair) {
 			}
 			// An agent must not capture until the authenticated relay confirms
 			// both role attachments. Stop can cancel this bounded write.
-			start := StartMessage()
-			writeCtx, stop := context.WithTimeout(ctx, WriteTimeout)
-			err := agent.Write(writeCtx, websocket.MessageBinary, start[:])
-			stop()
-			if err == nil && ctx.Err() == nil {
-				runPair(ctx, agent, viewer)
+			if p.secure {
+				// Forward only a bounded viewer proof; the relay cannot validate or
+				// derive the endpoint key. The agent verifies before capture.
+				viewer.SetReadLimit(ProofSize)
+				var proof [ProofSize]byte
+				proofCtx, stop := context.WithTimeout(ctx, AttachmentTTL)
+				_, err := readMessage(proofCtx, viewer, proof[:], ProofSize, false)
+				stop()
+				if err == nil && ctx.Err() == nil {
+					writeCtx, done := context.WithTimeout(ctx, WriteTimeout)
+					err = agent.Write(writeCtx, websocket.MessageBinary, proof[:])
+					done()
+					clear(proof[:])
+					if err == nil && ctx.Err() == nil {
+						runPair(ctx, agent, viewer, true)
+					}
+				}
+				clear(proof[:])
+			} else {
+				start := StartMessage()
+				writeCtx, stop := context.WithTimeout(ctx, WriteTimeout)
+				err := agent.Write(writeCtx, websocket.MessageBinary, start[:])
+				stop()
+				if err == nil && ctx.Err() == nil {
+					runPair(ctx, agent, viewer, false)
+				}
 			}
 			cancel()
 			<-watch

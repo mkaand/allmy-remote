@@ -30,9 +30,23 @@ type CaptureSource func(context.Context, func(capture.Frame) error) error
 // local consent, and keep a visible Stop indicator until this function returns.
 // No current production control path invokes this function.
 func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *http.Client, allowed func() bool, source CaptureSource) error {
+	return runMediaSender(ctx, state, grant, base, allowed, source, nil) // legacy loopback fixture only
+}
+
+func RunSecureMediaSender(ctx context.Context, state State, grant MediaGrant, base *http.Client, allowed func() bool, source CaptureSource, secret []byte) error {
+	secure, err := media.NewSecureSession(secret, grant.Session)
+	if err != nil { return err }
+	defer secure.Close()
+	return runMediaSender(ctx, state, grant, base, allowed, source, secure)
+}
+
+func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *http.Client, allowed func() bool, source CaptureSource, secure *media.SecureSession) error {
 	if !state.Valid() || !media.IsolatedOrigin(state.Origin) || !token(grant.Session, 32) || !token(grant.Ticket, 32) || base == nil || allowed == nil || source == nil || ctx.Err() != nil || !allowed() {
 		return errors.New("media session unavailable")
 	}
+	protocol := media.Protocol
+	startSize := media.StartSize
+	if secure != nil { protocol, startSize = media.SecureProtocol, media.ProofSize }
 	headers := http.Header{
 		"Authorization":         {"Bearer " + state.Credential},
 		"X-AllMy-Media-Session": {grant.Session},
@@ -42,7 +56,7 @@ func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 	conn, _, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(state.Origin, "https")+"/api/v1/media/agent", &websocket.DialOptions{
 		HTTPClient:      client(base),
 		HTTPHeader:      headers,
-		Subprotocols:    []string{media.Protocol},
+		Subprotocols:    []string{protocol},
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	stop()
@@ -50,15 +64,18 @@ func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 		return errors.New("media attachment failed")
 	}
 	defer conn.CloseNow()
-	if conn.Subprotocol() != media.Protocol {
+	if conn.Subprotocol() != protocol {
 		return errors.New("media protocol unavailable")
 	}
-	conn.SetReadLimit(media.StartSize)
+	conn.SetReadLimit(int64(startSize))
 	startCtx, stop := context.WithTimeout(ctx, media.AttachmentTTL)
 	kind, data, err := conn.Read(startCtx)
 	stop()
 	start := media.StartMessage()
-	if err != nil || kind != websocket.MessageBinary || !bytes.Equal(data, start[:]) || ctx.Err() != nil || !allowed() {
+	validStart := bytes.Equal(data, start[:])
+	if secure != nil { validStart = secure.VerifyViewer(data) }
+	clear(data)
+	if err != nil || kind != websocket.MessageBinary || !validStart || ctx.Err() != nil || !allowed() {
 		return errors.New("media activation denied")
 	}
 
@@ -97,7 +114,9 @@ func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 	}()
 
 	var encoder capture.Encoder
-	buffer := make([]byte, media.MaxMessageSize)
+	size := media.MaxMessageSize
+	if secure != nil { size = media.SecureMaxMessageSize }
+	buffer := make([]byte, size)
 	defer clear(buffer)
 	var seq uint64
 	var last time.Time
@@ -130,13 +149,20 @@ func RunMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 				return media.ErrFrame
 			}
 			seq++
-			header, err := media.MarshalHeader(media.Header{Sequence: seq, Width: uint16(out.Width), Height: uint16(out.Height), Length: uint32(len(out.JPEG))})
-			if err != nil {
-				return err
+			h := media.Header{Sequence: seq, Width: uint16(out.Width), Height: uint16(out.Height), Length: uint32(len(out.JPEG))}
+			var message []byte
+			if secure != nil {
+				var err error
+				message, err = secure.Seal(buffer[:0], h, out.JPEG)
+				if err != nil { return err }
+			} else {
+				header, err := media.MarshalHeader(h)
+				if err != nil { return err }
+				copy(buffer, header[:])
+				copy(buffer[media.HeaderSize:], out.JPEG)
+				message = buffer[:media.HeaderSize+len(out.JPEG)]
 			}
-			copy(buffer, header[:])
-			copy(buffer[media.HeaderSize:], out.JPEG)
-			message := buffer[:media.HeaderSize+len(out.JPEG)]
+			if err := check(); err != nil { clear(message); return err }
 			defer clear(message)
 			writeCtx, stop := context.WithTimeout(sessionCtx, media.WriteTimeout)
 			defer stop()

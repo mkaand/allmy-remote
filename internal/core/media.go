@@ -39,6 +39,7 @@ type mediaRecord struct {
 	delivered    bool
 	viewerTicket string
 	approved     bool
+	secure       bool
 }
 
 // enableIsolatedMedia must be called before constructing Handler and before
@@ -182,7 +183,7 @@ func (m *mediaCoordinator) offerLocked(id string, c *deviceConnection) *media.Of
 		if rec.session.Binding.Device == id && rec.session.Binding.Generation == c.generation &&
 			!rec.delivered && !rec.approved && m.validLocked(ctx, session, rec) {
 			rec.delivered = true
-			return &media.Offer{Session: session, ConnectionKey: c.mediaKey}
+			return &media.Offer{Session: session, ConnectionKey: c.mediaKey, Secure: rec.secure}
 		}
 	}
 	return nil
@@ -272,6 +273,7 @@ type mediaInput struct {
 func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Device string `json:"device"`
+		Secure bool `json:"secure,omitempty"`
 	}
 	if !decodeRequest(w, r, &input) {
 		return
@@ -292,12 +294,14 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	for id, rec := range m.records {
 		m.validLocked(r.Context(), id, rec)
 	}
-	s, err := m.hub.Request(media.Binding{Operator: loginID(hash), Device: input.Device, Generation: c.generation})
+	request := m.hub.Request
+	if input.Secure { request = m.hub.RequestSecure }
+	s, err := request(media.Binding{Operator: loginID(hash), Device: input.Device, Generation: c.generation})
 	if err != nil {
 		status(w, 409, "media_unavailable")
 		return
 	}
-	m.records[s.ID] = &mediaRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL)}
+	m.records[s.ID] = &mediaRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL), secure: input.Secure}
 	writeJSON(w, 201, map[string]string{"session": s.ID})
 }
 
@@ -408,7 +412,9 @@ func (m *mediaCoordinator) attachAgent(w http.ResponseWriter, r *http.Request) {
 		status(w, 403, "forbidden")
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.Protocol}, CompressionMode: websocket.CompressionDisabled})
+	protocol := media.Protocol
+	if rec.secure { protocol = media.SecureProtocol }
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
 	}
@@ -430,7 +436,7 @@ func (m *mediaCoordinator) attachViewer(w http.ResponseWriter, r *http.Request) 
 		status(w, 403, "forbidden")
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.Protocol}, CompressionMode: websocket.CompressionDisabled})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.SecureProtocol, media.Protocol}, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
 	}

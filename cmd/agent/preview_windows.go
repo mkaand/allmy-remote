@@ -359,11 +359,11 @@ func (u *nativeUI) openPreview() {
 // openRemotePreview is the UI-thread-only entry point for a future trusted
 // coordinator. The callback must obtain a fresh ticket only after this
 // consent and visible indicator; no network-driven caller is wired yet.
-func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
+func (u *nativeUI) openRemotePreview(parent context.Context, code string, run func(context.Context, func() bool) error) {
 	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
 		return
 	}
-	if !alert(u.hwnd, "Allow the authenticated remote operator to VIEW the primary display? Screen images will be transmitted to the remote viewer. No keyboard, mouse or clipboard access. Close, minimize or Stop ends sharing.", true) {
+	if !alert(u.hwnd, "Allow encrypted VIEW of the primary display? Share this one-time code only with the intended viewer through a trusted separate channel, never the relay or a chat log. Enter it in the viewer before approving.\n\n"+code+"\n\nNo keyboard, mouse or clipboard access. Close, minimize or Stop ends sharing.", true) {
 		return
 	}
 	u.openCapture(parent, run)

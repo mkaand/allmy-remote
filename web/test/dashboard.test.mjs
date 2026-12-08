@@ -196,6 +196,16 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "overview overflow");
     }
     await page.setViewportSize({ width: 390, height: 844 });
+    const enrollInfo = page.getByRole("button", { name: "Enrollment information", exact: true });
+    const enrollDescription = page.locator("#enroll-info");
+    assert.equal(await enrollInfo.getAttribute("aria-expanded"), "false");
+    assert.equal(await enrollDescription.isVisible(), false);
+    await enrollInfo.click();
+    assert.equal(await enrollInfo.getAttribute("aria-expanded"), "true");
+    assert.equal(await enrollDescription.isVisible(), true);
+    await enrollInfo.click();
+    assert.equal(await enrollInfo.getAttribute("aria-expanded"), "false");
+    assert.equal(await enrollDescription.isVisible(), false);
     await page.getByLabel("Device name", { exact: true }).fill("Mock acceptance device");
     await page.getByRole("button", { name: "Generate grant" }).click();
     const grantInput = page.getByLabel("Enrollment grant", { exact: true });

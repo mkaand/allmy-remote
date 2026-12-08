@@ -156,6 +156,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
   const [revealEpoch, setRevealEpoch] = useState(0);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
+  const [enrollInfo, setEnrollInfo] = useState(false);
   const [grant, setGrant] = useState<Grant | null>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -288,7 +289,14 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       <article className="panel summary-sessions" aria-label="Requested or active view sessions"><h2>Sessions</h2><p className="value">{viewing ? "1" : "0"}</p></article>
     </section>
     <section className="panel enrollment" aria-labelledby="enroll-title">
-      <div><h2 id="enroll-title">Enroll a device</h2><p>Generate a single-use grant for an authorized agent or mock client. Valid for five minutes.</p></div>
+      <div className="enrollment-heading">
+        <h2 id="enroll-title">Enroll a device</h2>
+        <button type="button" className="enrollment-info" aria-label="Enrollment information"
+          aria-expanded={enrollInfo} aria-controls="enroll-info" onClick={() => setEnrollInfo(value => !value)}>
+          <span aria-hidden="true">i</span>
+        </button>
+      </div>
+      <p id="enroll-info" hidden={!enrollInfo}>Generate a single-use grant for an authorized agent or mock client. Valid for five minutes.</p>
       <form onSubmit={enroll}>
         <label htmlFor="device-name">Device name</label>
         <div className="form-row"><input id="device-name" required maxLength={96} value={name}

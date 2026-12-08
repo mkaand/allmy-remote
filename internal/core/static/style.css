@@ -61,7 +61,13 @@ button:disabled { opacity: .62; cursor: not-allowed; }
 label { display: block; font-size: .85rem; font-weight: 650; margin: .4rem 0 .2rem; }
 input { width: 100%; min-width: 0; padding: .65rem .75rem; }
 .enrollment { margin: 1rem 0 1.5rem; }
-.enrollment form { margin-top: .8rem; }
+.enrollment form { margin-top: .5rem; }
+.enrollment-heading { display: flex; align-items: center; gap: .45rem; }
+.enrollment-heading h2 { margin: 0; }
+button.enrollment-info { display: inline-grid; place-items: center; flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; color: inherit; }
+.enrollment-info span { display: grid; place-items: center; width: 22px; height: 22px; border: 1px solid currentColor; border-radius: 50%; font-size: .85rem; font-weight: 700; line-height: 1; }
+.enrollment-info:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#enroll-info[hidden] { display: none; }
 .form-row input { flex: 1; }
 .form-row button { flex: none; }
 .grant { margin-top: .9rem; padding-top: .7rem; border-top: 1px solid var(--border); }

@@ -383,6 +383,15 @@ static int am_portal_open(am_portal *p) {
 
     GVariantBuilder options;
     gchar *token = am_token(), *session_token = am_token();
+    const gchar *unique = g_dbus_connection_get_unique_name(p->bus);
+    if (!unique || unique[0] != ':') { g_free(token); g_free(session_token); return 0; }
+    gchar *sender = g_strdup(unique + 1);
+    for (gchar *c = sender; *c; ++c) if (*c == '.') *c = '_';
+    p->session = g_strdup_printf("/org/freedesktop/portal/desktop/session/%s/%s", sender, session_token);
+    g_free(sender);
+    p->closed_sub = g_dbus_connection_signal_subscribe(p->bus, p->owner,
+        "org.freedesktop.portal.Session", "Closed", p->session, NULL,
+        G_DBUS_SIGNAL_FLAGS_NONE, am_closed_cb, p, NULL);
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
     g_variant_builder_add(&options, "{sv}", "session_handle_token", g_variant_new_string(session_token));
@@ -391,19 +400,15 @@ static int am_portal_open(am_portal *p) {
     g_free(session_token);
     if (!results) return 0;
     value = g_variant_lookup_value(results, "session_handle", NULL);
+    gboolean matched = FALSE;
     if (value && (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING) ||
                   g_variant_is_of_type(value, G_VARIANT_TYPE_OBJECT_PATH))) {
         const gchar *path = g_variant_get_string(value, NULL);
-        if (g_variant_is_object_path(path) &&
-            g_str_has_prefix(path, "/org/freedesktop/portal/desktop/session/"))
-            p->session = g_strdup(path);
+        matched = g_str_equal(path, p->session);
     }
     if (value) g_variant_unref(value);
     g_variant_unref(results);
-    if (!p->session) return 0;
-    p->closed_sub = g_dbus_connection_signal_subscribe(p->bus, p->owner,
-        "org.freedesktop.portal.Session", "Closed", p->session, NULL,
-        G_DBUS_SIGNAL_FLAGS_NONE, am_closed_cb, p, NULL);
+    if (!matched || !am_alive(p)) return 0;
     token = am_token();
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));

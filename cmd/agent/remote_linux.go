@@ -37,7 +37,10 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 		code: media.MediaCode(secret),
 	}
 	publish(desktopEvent{kind: "remote-offer", remote: offer})
-	defer publish(desktopEvent{kind: "remote-ended", remote: offer})
+	defer func() {
+		cancel()
+		publish(desktopEvent{kind: "remote-ended", remote: offer})
+	}()
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	select {

@@ -321,6 +321,11 @@ func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
 		status(w, 503, "unavailable")
 		return
 	}
+	if d.media != nil && !d.media.viewerBoundary(r) {
+		for i := range devices {
+			devices[i].MediaAvailable = false
+		}
+	}
 	writeJSON(w, 200, devices)
 }
 

@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
-	"net/netip"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -266,14 +266,21 @@ func (m *mediaCoordinator) guard(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (m *mediaCoordinator) viewerBoundary(r *http.Request) bool {
+	if !m.localRequest(r) {
+		return false
+	}
+	if !m.proxied {
+		return true
+	}
+	verified := r.Header.Values("X-AllMy-Verified-Viewer")
+	return len(verified) == 1 && verified[0] == "1"
+}
+
 func (m *mediaCoordinator) operatorLocked(r *http.Request) ([32]byte, bool) {
 	hash, ok := cookieHash(r)
-	if m.proxied {
-		verified := r.Header.Values("X-AllMy-Verified-Viewer")
-		ok = ok && len(verified) == 1 && verified[0] == "1"
-	}
 	origins := r.Header.Values("Origin")
-	return hash, ok && len(origins) == 1 && origins[0] == m.auth.origin &&
+	return hash, ok && m.viewerBoundary(r) && len(origins) == 1 && origins[0] == m.auth.origin &&
 		m.loginValidLocked(r.Context(), hash)
 }
 

@@ -15,7 +15,8 @@ import (
 const schemaVersion = 5
 
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	dataDir string
 }
 
 func OpenStore(ctx context.Context, dir string) (*Store, error) {
@@ -68,7 +69,7 @@ func openStore(ctx context.Context, dir string, migrate bool) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, dataDir: filepath.Dir(absolute)}
 	if err = s.initialize(ctx, migrate); err != nil {
 		db.Close()
 		return nil, err

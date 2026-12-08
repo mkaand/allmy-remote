@@ -98,3 +98,18 @@ only during an active session using SetThreadExecutionState; it clears the
 request on exit. This is not a guarantee of capture with a disconnected,
 physically powered-off or incompatible display. Real hardware acceptance is
 required.
+
+## Last desktop thumbnail
+
+After a valid decrypted JPEG is rendered, the authenticated browser saves a
+small (at most 320×180) JPEG through the same-origin device thumbnail API.
+The first frame, periodic updates at most every five seconds, and the last
+rendered frame on a normal stop are saved on a best-effort basis. The server
+keeps only one private JPEG per nonrevoked device in the existing data
+volume, with atomic replacement and no schema change. There is no idle
+capture or thumbnail history. The last successful save time is shown on
+the dashboard; a failed upload leaves the previous image in place.
+Thumbnails survive refresh/restart and are accessible only through authenticated
+media-enabled requests. Revocation hides and removes the saved thumbnail.
+Unlike transport ciphertext, these deliberately retained thumbnails are
+readable by the trusted self-hosted server and its storage administrator.

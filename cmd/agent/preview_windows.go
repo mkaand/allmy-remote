@@ -337,13 +337,13 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 	p.mu.Lock()
 	err := p.err
 	p.mu.Unlock()
-	if p.remote != nil {
+	if p.remote != nil && u.busy && u.cancel != nil {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			u.report("Connected; remote view ended.")
 		} else {
 			u.report("Connected; presence active.")
 		}
-	} else if err != nil && !errors.Is(err, context.Canceled) {
+	} else if p.remote == nil && err != nil && !errors.Is(err, context.Canceled) {
 		alert(u.hwnd, "Local preview ended: "+err.Error(), false)
 	}
 }

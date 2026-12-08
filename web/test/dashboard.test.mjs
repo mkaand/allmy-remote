@@ -329,6 +329,17 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     });
     await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
     await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
+    let thumbnailBody, thumbnailWrites = 0;
+    const thumbnailAt = Date.now();
+    await page.route("**/api/v1/devices/*/thumbnail", route => {
+      if (route.request().method() === "POST") {
+        thumbnailWrites++;
+        thumbnailBody = route.request().postDataBuffer();
+        assert.ok(thumbnailBody.length <= 128 * 1024);
+        return route.fulfill({status:200,json:{thumbnail_at:thumbnailAt}});
+      }
+      return route.fulfill({status:200,contentType:"image/jpeg",body:thumbnailBody});
+    });
     await page.reload();
     card = page.getByRole("article", {name:"Mock acceptance device"});
     await card.getByRole("button", {name:"Desktop"}).waitFor();
@@ -354,6 +365,8 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     for (let i=0;i<50 && (viewerAcks!==1 || viewerStops!==1);i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerAcks,1,"viewer must acknowledge only processed frame");
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
+    await card.getByAltText("Last desktop thumbnail").waitFor();
+    assert.equal(thumbnailWrites,1,"one rendered thumbnail, no idle capture");
     wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
     await card.getByRole("button",{name:"Desktop"}).click();
     for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));
@@ -367,6 +380,7 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     for (let i=0;i<100 && viewerStops!==3;i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerStops,3,"tampered ciphertext must stop viewer");
     assert.equal(viewerAcks,1,"tampered ciphertext must not be acknowledged");
+    await page.unroute("**/api/v1/devices/*/thumbnail");
     await page.unroute("**/api/v1/media/request");
     await page.unroute("**/api/v1/media/status");
     await page.unroute("**/api/v1/media/stop");

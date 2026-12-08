@@ -99,7 +99,6 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 	}
 }
 
-
 // The execution-state request is thread-scoped. Keep it on the capture
 // worker only, release it on every exit, and do not change the power plan.
 func runRemotePrimary(ctx context.Context, consume func(capture.Frame) error) error {

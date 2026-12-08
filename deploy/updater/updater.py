@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -335,10 +336,36 @@ def compose_contract(cfg, project, port, volume, selected):
     require(set(s.get("networks", {})) == {"default"}, "Unexpected service network")
     require(s["networks"]["default"] in ({}, None), "Unexpected service network options")
     env = s.get("environment", {})
-    require(isinstance(env, dict) and set(env) <= {"ALLMY_DATA_DIR", "ALLMY_ORIGIN", "ALLMY_TRUSTED_PROXY_IP", "ALLMY_LISTEN", "ALLMY_ALLOW_NON_LOOPBACK"}, "Unexpected Compose environment")
+    require(isinstance(env, dict) and set(env) <= {"ALLMY_DATA_DIR", "ALLMY_ORIGIN", "ALLMY_TRUSTED_PROXY_IP", "ALLMY_LISTEN", "ALLMY_ALLOW_NON_LOOPBACK", "ALLMY_MEDIA_ENABLED"}, "Unexpected Compose environment")
     require(env.get("ALLMY_DATA_DIR") == "/data/state" and isinstance(env.get("ALLMY_ORIGIN"), str), "Invalid Compose environment")
     require(all(isinstance(x, str) for x in env.values()), "Invalid environment value")
     require(env.get("ALLMY_LISTEN", "0.0.0.0:8080") == "0.0.0.0:8080" and env.get("ALLMY_ALLOW_NON_LOOPBACK", "true") == "true", "Listener drift")
+    media = env.get("ALLMY_MEDIA_ENABLED", "false")
+    require(media in ("true", "false"), "Invalid media setting")
+    if media == "true":
+        try:
+            proxy = ipaddress.ip_address(env.get("ALLMY_TRUSTED_PROXY_IP", ""))
+            if isinstance(proxy, ipaddress.IPv6Address) and proxy.ipv4_mapped:
+                proxy = proxy.ipv4_mapped
+            origin = urllib.parse.urlsplit(env["ALLMY_ORIGIN"])
+            origin_host = origin.hostname
+            try:
+                origin_ip = ipaddress.ip_address(origin_host)
+                if isinstance(origin_ip, ipaddress.IPv6Address) and origin_ip.ipv4_mapped:
+                    origin_ip = origin_ip.ipv4_mapped
+                loopback_origin = origin_ip.is_loopback
+            except ValueError:
+                loopback_origin = origin_host == "localhost"
+            private = any(proxy in ipaddress.ip_network(cidr) for cidr in
+                          ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+            require("%" not in env["ALLMY_TRUSTED_PROXY_IP"] and (proxy.is_loopback or private),
+                    "Media requires a trusted private or loopback proxy")
+            require(origin.scheme == "https" and bool(origin_host) and not loopback_origin
+                    and origin.username is None and origin.password is None
+                    and not origin.path and "?" not in env["ALLMY_ORIGIN"] and "#" not in env["ALLMY_ORIGIN"]
+                    and (origin.port is None or 1 <= origin.port <= 65535), "Media requires a non-loopback HTTPS origin")
+        except (ValueError, TypeError, KeyError) as exc:
+            raise RuntimeError("Invalid media proxy or origin") from exc
     normalized = json.loads(canonical(cfg))
     normalized["services"]["server"]["image"] = "<accepted-image>"
     # Treat absent and explicitly inherited null fields identically across CLI
@@ -584,7 +611,7 @@ class Runtime:
                     and mounts[0].get("Destination") == "/data", "Unexpected existing server identity")
         self.compose(["up", "-d", "--no-deps", "--no-build", "--pull", "never", "server"])
 
-    def http(self, release):
+    def http(self, release, env):
         origin = "http://127.0.0.1:" + str(self.port)
         def check(method, path, want):
             status, headers, body = request(origin + path, method=method)
@@ -597,8 +624,12 @@ class Runtime:
         require(headers.get("Cache-Control") == "no-store" and json.loads(body) == identity(release), "Running version mismatch")
         for path in ("/api/v1/session", "/api/v1/devices"):
             check("GET", path, 401)
+        # Host-loopback probes intentionally omit the public Host, HTTPS
+        # forwarding header, Origin and credentials. Enabled media must
+        # reject them at its transport boundary; disabled media has no routes.
+        media_status = 403 if env.get("ALLMY_MEDIA_ENABLED") == "true" else 404
         for method, path in MEDIA:
-            check(method, path, 404)
+            check(method, path, media_status)
         headers, _ = check("GET", "/", 200)
         require(headers.get("Content-Security-Policy") == "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "Unexpected CSP")
 
@@ -609,7 +640,7 @@ class Runtime:
             try:
                 cid = self.container(release, env)
                 self.db(thorough)
-                self.http(release)
+                self.http(release, env)
                 require(self.container(release, env) == cid, "Container changed during verification")
                 return
             except (RuntimeError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):

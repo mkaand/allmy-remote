@@ -53,8 +53,8 @@ func enableIsolatedMedia(a *Auth) bool {
 	return enableMedia(a, false)
 }
 
-// Proxied mode requires an explicit, independently verified TLS/access
-// boundary. The immediate peer must overwrite all trusted headers.
+// Proxied mode requires a trusted HTTPS reverse proxy, not an external
+// identity provider. The proxy must overwrite the forwarded protocol.
 func enableProxiedMedia(a *Auth) bool {
 	if a == nil || !a.devices.trustedProxy.IsValid() || media.IsolatedOrigin(a.origin) {
 		return false
@@ -267,14 +267,9 @@ func (m *mediaCoordinator) guard(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (m *mediaCoordinator) viewerBoundary(r *http.Request) bool {
-	if !m.localRequest(r) {
-		return false
-	}
-	if !m.proxied {
-		return true
-	}
-	verified := r.Header.Values("X-AllMy-Verified-Viewer")
-	return len(verified) == 1 && verified[0] == "1"
+	// Application session and exact Origin are checked in operatorLocked.
+	// External access-control headers grant no authority.
+	return m.localRequest(r)
 }
 
 func (m *mediaCoordinator) operatorLocked(r *http.Request) ([32]byte, bool) {

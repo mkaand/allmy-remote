@@ -23,26 +23,45 @@ PipeWire failure and an inactive/locked/remote login terminate capture. The
 GNOME/Wayland lock behavior and Stop visibility require real-hardware
 verification. The GTK keep-above hint is not a guarantee on Wayland.
 
-## Proxy activation contract (not enabled)
+## Proxy activation contract
 
-The optional application setting `ALLMY_MEDIA_ENABLED=true` requires an
-explicit `ALLMY_TRUSTED_PROXY_IP` and a non-loopback HTTPS origin. It must
-not be set in production until the owner approves activation after the
-acceptance gates. Existing compose/updater defaults are unchanged.
+The application supports any correctly configured HTTPS reverse proxy. No
+Cloudflare account, external identity provider, special viewer assertion
+header or additional authentication service is required. Enable supervised
+viewing with:
 
-The reverse proxy must isolate the upstream listener, validate the public
-host and TLS boundary, overwrite `X-Forwarded-Proto: https`, remove any
-client-supplied `X-AllMy-Verified-Viewer`, and insert exactly
-`X-AllMy-Verified-Viewer: 1` for browser operator requests only after
-cryptographically verifying the configured access policy (including issuer,
-audience, signature, expiry and required MFA). Do not copy unvalidated
-Cloudflare headers or trust incoming forwarding chains. Agent routes require
-enrolled device bearer credentials, current connection binding and
-single-use tickets; no browser Origin is accepted on those routes. The
-browser additionally requires current application login and exact Origin.
-The application does not independently verify Cloudflare Access JWTs;
-correct trusted-proxy implementation and external bypass-negative testing
-are mandatory before enabling this option.
+```yaml
+environment:
+  ALLMY_ORIGIN: https://remote.example.com
+  ALLMY_TRUSTED_PROXY_IP: <actual immediate private proxy peer>
+  ALLMY_MEDIA_ENABLED: "true"
+```
+
+The existing backend listener must remain private. Use a trusted TLS
+certificate, forward the exact configured Host, overwrite
+`X-Forwarded-Proto` from the actual HTTPS connection, and support HTTP/1.1
+WebSocket upgrades. For example, a dedicated Nginx HTTPS location can use
+`proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;`,
+`proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, and
+`proxy_set_header Connection $connection_upgrade;` with the standard
+http-context Upgrade map. Adapt the Host setting for a non-default port.
+Do not accept forwarding chains or publish the backend port.
+
+Viewer authorization uses the application's secure session cookie, exact
+Origin, current login, and one-use ticket. Agent authorization uses the
+enrolled device bearer credential and current control-connection binding.
+No external identity header, including the former
+`X-AllMy-Verified-Viewer`, grants authority. Viewer proof and explicit
+local consent remain mandatory before capture. External access policies,
+MFA, VPNs and origin restrictions are optional deployment hardening. If an
+edge policy is used, direct origin access can bypass that policy unless
+the operator independently restricts it; application authentication and
+media consent still apply. The application does not verify external JWTs.
+
+Media stays off unless explicitly enabled. For existing automatic-updater
+installations, use the media-aware updater and deliberately repin the
+validated Compose fingerprint under the maintenance lock; do not disable
+drift detection. See automatic-updater.md.
 
 Public media negotiation uses secure control v2 and media v2 only. Plaintext
 fixtures remain isolated to the loopback TLS harness. New native clients
@@ -56,12 +75,11 @@ server authorization.
 - Install matching verified Windows/Linux artifacts; no developer toolchain
   on real devices. Test portal consent, proof, stop/lock, session switch,
   disconnect, logout/revocation, and resource recovery.
-- Test the proxy trust boundary and denied origin-bypass cases independently.
+- Verify private backend binding, trusted HTTPS forwarding and application authorization. Test any optional edge policy and its origin restrictions separately.
 - Measure active FPS, encoding time, resource use, bandwidth, latency where
   measurable, and concurrent-session memory under the existing server cap.
 - Confirm desktop, iPhone and iPad usability and one-time-code transfer.
-- Review endpoint/browser-origin trust, MFA, unsigned client distribution
-  and any remaining independent security review requirements.
+- Review endpoint/browser-origin trust and unsigned client distribution. Additional MFA and independent security review are recommended for deployments requiring stronger protection.
 
 Remote input, clipboard, unattended access, permanent permission restore,
 and automatic signed client updates are outside this milestone.

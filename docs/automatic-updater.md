@@ -14,7 +14,7 @@ This is a host-only Python standard-library updater inspired by the AllMy AI rel
 
 ## Operation
 
-Every five minutes after a completed invocation (and five minutes after boot), acquire a nonblocking exclusive lock. Verify the accepted local image, pinned Compose configuration, actual container identity, environment, mount, network, hardening, live schema 5 and HTTP health/readiness/version/auth denial/seven disabled media routes/CSP. A stopped or drifted service is not silently restarted during normal polling.
+Every five minutes after a completed invocation (and five minutes after boot), acquire a nonblocking exclusive lock. Verify the accepted local image, pinned Compose configuration, actual container identity, environment, mount, network, hardening, live schema 5 and HTTP health/readiness/version/auth denial/seven media routes (404 disabled, 403 for untrusted direct requests when enabled)/CSP. A stopped or drifted service is not silently restarted during normal polling.
 
 Resolve preview anonymously and hash the returned manifest bytes; verify the registry digest header and exact image config digest. A matching accepted digest returns NO_UPDATE without Docker pull, Compose up or accepted-state writes. A pending image cleanup may be retried on a normal poll; check-only never changes the cleanup queue or removes images. Check-only (--check) performs verification and discovery but never pulls or recreates; UPDATE_AVAILABLE is not candidate acceptance. A rejected digest returns REJECTED_DIGEST. Otherwise pull by immutable digest, cross-check local RepoDigests, backend-specific image identity, platform, OCI labels and immutable version/revision aliases. Require a sequence higher than the current release and all rejected sequences. Recheck preview immediately before journaling. This trusts the canonical publication job and registry permissions; it does not independently query GitHub ancestry or require the current master to equal the most recent successfully published image.
 
@@ -41,3 +41,23 @@ Docker documents the containerd snapshotter marker (https://docs.docker.com/engi
 Normal steady state targets one locally retained verified release. During an update both images remain available for offline transaction rollback. After verified commit, or verified rollback/recovery, durably record the retired image in root-private cleanup-pending.json before removing the transaction journal. No image removal while a transaction journal exists. An eligible fully verified candidate that fails later preflight is also tracked. Cleanup is outside the rollback exception handler; a failure defers cleanup and never undoes a healthy accepted release. Normal polling retries the bounded queue (32 entries); check-only does not perform cleanup. A full queue requires operator review rather than silently accumulating images.
 
 The only deletion command is docker image rm --no-prune <exact GHCR immutable reference>, without force. Verify the accepted state, distinct local ID, store backend, local release contract, sole RepoDigest and no additional tags (containerd may repeat that exact immutable reference as the sole RepoTags entry, as observed on Docker 29.10.1 in Codex #027; classic still requires absent/null or empty tags), and confirm no running or stopped container references the retired ID or reference. Reconfirm immutable registry manifest/config identity before removing the local rollback source. Confirm local ID absence afterwards. If metadata, daemon inventory, shared references, registry access, or removal is uncertain, retain the image and report CLEANUP_DEFERRED. Administrative Docker changes must not race with updater operations; Docker's own non-forced removal checks remain in effect. Unverified or ineligible/replayed pull artifacts, legacy bootstrap images, other applications, build caches, containers and volumes are not cleanup targets. Initial legacy image and historical audit image cleanup require separate verified bootstrap handling. Disk reclamation depends on shared layers and daemon GC; no byte-level guarantee. Later manual rollback requires a verified immutable registry pull and compatible live schema. No periodic database backup or automatic schema migration added.
+
+## Supervised media configuration maintenance
+
+The media-aware updater permits only explicit `ALLMY_MEDIA_ENABLED` values
+`true` or `false`. Enabled media requires a valid private/loopback trusted
+proxy and a non-loopback HTTPS origin. The flag remains part of the pinned
+Compose fingerprint; it is not an automatically tolerated drift. The default
+when absent is disabled. During an owner-authorized maintenance window, stop
+the timer, confirm no active updater or unresolved journal, retain validated
+backups of the installed updater, Compose configuration and fingerprint, and
+use the matching reviewed updater version. Verify the accepted immutable
+server release supports the selected policy before changing configuration.
+Render and validate the intended configuration, explicitly repin its
+fingerprint, recreate only the server using the accepted image and existing
+volume/network, and verify the actual runtime using the new contract. If
+verification fails, restore the previous configuration, fingerprint and
+updater, recreate the same accepted image with its previous environment and
+verify recovery before restarting the timer. Never change release identity or
+remove the journal to bypass checks. Direct HTTP probes only validate route
+presence/denial and do not replace real authorized media acceptance.

@@ -550,6 +550,33 @@ class ComposeRegressionTests(unittest.TestCase):
         cfg["services"]["server"]["environment"]["ALLMY_ORIGIN"] = "https://changed.invalid"
         self.assertNotEqual(self.contract(cfg, other), self.contract())
 
+    def test_media_opt_in_changes_fingerprint_and_validates_proxy(self):
+        cfg = copy.deepcopy(self.cfg)
+        env = cfg["services"]["server"]["environment"]
+        env.update(ALLMY_MEDIA_ENABLED="true", ALLMY_TRUSTED_PROXY_IP="172.19.0.1",
+                   ALLMY_ORIGIN="https://remote.example.invalid")
+        enabled = self.contract(cfg)
+        self.assertEqual(len(enabled), 64)
+        env["ALLMY_MEDIA_ENABLED"] = "false"
+        self.assertNotEqual(self.contract(cfg), enabled)
+        env["ALLMY_MEDIA_ENABLED"] = "true"
+        for invalid in ("", "8.8.8.8", "192.0.2.1", "172.19.0.0/16"):
+            with self.subTest(proxy=invalid):
+                env["ALLMY_TRUSTED_PROXY_IP"] = invalid
+                with self.assertRaises(RuntimeError):
+                    self.contract(cfg)
+        env["ALLMY_TRUSTED_PROXY_IP"] = "172.19.0.1"
+        for invalid in ("http://remote.example.invalid", "https://localhost", "https://127.0.0.1",
+                        "https://remote.example.invalid/path", "https://remote.example.invalid?"):
+            with self.subTest(origin=invalid):
+                env["ALLMY_ORIGIN"] = invalid
+                with self.assertRaises(RuntimeError):
+                    self.contract(cfg)
+        env["ALLMY_ORIGIN"] = "https://remote.example.invalid"
+        env["ALLMY_MEDIA_ENABLED"] = "yes"
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+
     def test_real_fixture_rejects_unsafe_changes(self):
         mutations = (
             ("network name", lambda c: c["networks"]["default"].update(name="wrong")),
@@ -590,6 +617,40 @@ class ComposeRegressionTests(unittest.TestCase):
 
 
 
+
+
+class MediaHTTPContractTests(unittest.TestCase):
+    def test_disabled_and_enabled_media_probe_contract(self):
+        from types import SimpleNamespace
+        runtime = SimpleNamespace(port=u.PORT)
+        current = release(96)
+        csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        for enabled in (False, True):
+            expected = 403 if enabled else 404
+            calls = []
+            def fake_request(url, *, method="GET"):
+                path = u.urllib.parse.urlsplit(url).path
+                calls.append((method, path))
+                if path == "/health":
+                    return 200, {}, b'{"status":"ok"}'
+                if path == "/ready":
+                    return 200, {}, b'{"status":"ready"}'
+                if path == "/api/v1/version":
+                    return 200, {"Cache-Control": "no-store"}, json.dumps(u.identity(current)).encode()
+                if path in ("/api/v1/session", "/api/v1/devices"):
+                    return 401, {}, b""
+                if (method, path) in u.MEDIA:
+                    return expected, {}, b""
+                if path == "/":
+                    return 200, {"Content-Security-Policy": csp}, b""
+                raise AssertionError(path)
+            env = {"ALLMY_MEDIA_ENABLED": "true"} if enabled else {}
+            with patch.object(u, "request", fake_request):
+                u.Runtime.http(runtime, current, env)
+                self.assertTrue(all(route in calls for route in u.MEDIA))
+                expected = 404 if enabled else 403
+                with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
+                    u.Runtime.http(runtime, current, env)
 
 
 class SchemaFiveDatabaseTests(unittest.TestCase):

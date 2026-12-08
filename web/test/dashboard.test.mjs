@@ -22,6 +22,8 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
   const password = "test-only-password-long";
   let server, browser, proxy;
   let viewerFixture = false, wireFrame, viewerAcks = 0, viewerStops = 0;
+  let thumbnailBody, thumbnailWrites = 0;
+  const thumbnailAt = Date.now();
   const mediaSession = "A".repeat(43), mediaTicket = "B".repeat(43);
   const secret = Buffer.alloc(16, 7), mediaCode = secret.toString("base64url");
   const derive = info => Buffer.from(hkdfSync("sha256", secret, Buffer.from(mediaSession), info, 32));
@@ -46,6 +48,38 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
     proxy = createHTTPS({ key: await readFile(key), cert: await readFile(cert) }, (req, res) => {
+      // Read the real HTTP entity: WebKit's interception protocol may omit
+      // Blob request bodies even though the browser sends them over HTTPS.
+      if (viewerFixture && /^\/api\/v1\/devices\/[^/]+\/thumbnail$/.test(req.url)) {
+        if (req.method === "POST") {
+          if (req.headers.origin !== origin || req.headers["content-type"] !== "image/jpeg" || !req.headers.cookie) {
+            res.writeHead(403); res.end(); return;
+          }
+          const chunks = [];
+          let size = 0;
+          req.on("data", chunk => {
+            size += chunk.length;
+            if (size <= 128 * 1024) chunks.push(chunk);
+          });
+          req.on("end", () => {
+            if (size < 4 || size > 128 * 1024) { res.writeHead(400); res.end(); return; }
+            const body = Buffer.concat(chunks);
+            if (body[0] !== 255 || body[1] !== 216 || body.at(-2) !== 255 || body.at(-1) !== 217) {
+              res.writeHead(400); res.end(); return;
+            }
+            thumbnailBody = body;
+            thumbnailWrites++;
+            res.writeHead(200, {"Content-Type":"application/json","Cache-Control":"no-store"});
+            res.end(JSON.stringify({thumbnail_at:thumbnailAt}));
+          });
+        } else if (req.method === "GET" && thumbnailBody && req.headers.cookie) {
+          res.writeHead(200, {"Content-Type":"image/jpeg","Cache-Control":"no-store"});
+          res.end(thumbnailBody);
+        } else {
+          res.writeHead(404); res.end();
+        }
+        return;
+      }
       const upstream = requestHTTP(backend + req.url, { method: req.method, headers: req.headers }, response => {
         const headers = {...response.headers};
         if (viewerFixture && req.url === "/") headers["content-security-policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://127.0.0.1:18889; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -317,8 +351,6 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       return Buffer.concat([header,cipher.update(jpeg),cipher.final(),cipher.getAuthTag()]);
     };
     wireFrame = makeFrame(32);
-    let thumbnailBody, thumbnailWrites = 0;
-    const thumbnailAt = Date.now();
     await page.route("**/api/v1/devices", async route => {
       const response = await route.fetch();
       const devices = await response.json();
@@ -331,15 +363,6 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     });
     await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
     await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
-    await page.route("**/api/v1/devices/*/thumbnail", route => {
-      if (route.request().method() === "POST") {
-        thumbnailWrites++;
-        thumbnailBody = route.request().postDataBuffer();
-        assert.ok(thumbnailBody.length <= 128 * 1024);
-        return route.fulfill({status:200,json:{thumbnail_at:thumbnailAt}});
-      }
-      return route.fulfill({status:200,contentType:"image/jpeg",body:thumbnailBody});
-    });
     await page.reload();
     card = page.getByRole("article", {name:"Mock acceptance device"});
     await card.getByRole("button", {name:"Desktop"}).waitFor();
@@ -367,9 +390,12 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
     await card.getByAltText("Last desktop thumbnail").waitFor();
     assert.equal(thumbnailWrites,1,"one rendered thumbnail, no idle capture");
+    assert.ok(thumbnailBody && thumbnailBody.length <= 128 * 1024);
+    await page.waitForFunction(() => { const img = document.querySelector(".last-desktop img"); return img?.complete && img.naturalWidth === 32 && img.naturalHeight === 16; });
     await page.reload();
     await card.getByAltText("Last desktop thumbnail").waitFor();
     assert.equal(await card.locator("canvas").count(),0,"refresh retains thumbnail, not capture");
+    await page.waitForFunction(() => { const img = document.querySelector(".last-desktop img"); return img?.complete && img.naturalWidth === 32; });
     wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
     await card.getByRole("button",{name:"Desktop"}).click();
     for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));
@@ -383,7 +409,7 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     for (let i=0;i<100 && viewerStops!==3;i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerStops,3,"tampered ciphertext must stop viewer");
     assert.equal(viewerAcks,1,"tampered ciphertext must not be acknowledged");
-    await page.unroute("**/api/v1/devices/*/thumbnail");
+    assert.equal(thumbnailWrites,1,"invalid media must not overwrite thumbnail");
     await page.unroute("**/api/v1/media/request");
     await page.unroute("**/api/v1/media/status");
     await page.unroute("**/api/v1/media/stop");

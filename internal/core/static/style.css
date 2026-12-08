@@ -75,15 +75,20 @@ button.enrollment-info { display: inline-grid; place-items: center; flex: none; 
 .section-head { margin-bottom: .8rem; }
 .device-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; align-items: start; }
 @media (max-width: 720px) { .device-grid { grid-template-columns: minmax(0,1fr); } }
+.device { padding: .8rem; }
+.device-head { gap: .5rem; }
+.device .device-icon { width: 2.2rem; height: 2.2rem; border-radius: .55rem; }
 .device-name { flex: 1; min-width: 0; }
-.device-name p { font-size: .8rem; }
+.device-name p { font-size: .76rem; margin: 0; line-height: 1.35; }
+.device-name h3 { line-height: 1.25; }
+.device .status { flex: none; }
 .status { display: inline-flex; align-items: center; gap: .35rem; font-weight: 650; font-size: .75rem; text-transform: capitalize; color: var(--offline); }
 .status.online { color: var(--online); }
 .status.revoked { color: var(--error); }
 .dot { width: .5rem; height: .5rem; background: currentColor; border-radius: 50%; }
-.last-seen { font-size: .76rem; margin: .55rem 0; }
-.metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .65rem; margin: .65rem 0 .35rem; }
-.metric { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .35rem; min-width: 0; }
+.last-seen { font-size: .72rem; margin: .35rem 0 .45rem; overflow-wrap: anywhere; }
+.metrics { display: grid; grid-template-columns: minmax(0,1fr); align-content: center; gap: .35rem; margin: 0; min-width: 0; }
+.metric { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; column-gap: .3rem; row-gap: .15rem; min-width: 0; }
 .metric dt { font-size: .76rem; color: var(--muted); }
 .metric dd { margin: 0; font-size: .82rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .metric-cpu { --metric-fill: var(--cpu-bar); }
@@ -94,7 +99,10 @@ progress.metric-bar { appearance: none; -webkit-appearance: none; color: var(--m
 progress.metric-bar::-webkit-progress-bar { background: var(--hover); border-radius: 999px; }
 progress.metric-bar::-webkit-progress-value { background: var(--metric-fill); border-radius: 999px; }
 progress.metric-bar::-moz-progress-bar { background: var(--metric-fill); border-radius: 999px; }
-.metric-note { font-size: .73rem; }
+.device-details > .quiet { padding: .25rem .5rem; }
+.device-details > .actions { margin: .35rem 0 .1rem; gap: .3rem; }
+.device-details > .actions button { min-width: 0; padding-inline: .3rem; }
+.device-details > .actions button:first-child:not(:disabled) { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
 .actions { margin: .8rem 0 .3rem; }
 .actions button { flex: 1; }
 .confirm { margin-top: .6rem; }
@@ -128,14 +136,16 @@ footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 .icon-option:has(input:checked) { border-color: var(--accent); color: var(--accent); background: var(--hover); }
 .icon-option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
 
-.device-ips { display: grid; gap: .35rem; margin: .65rem 0; }
-.ip-field { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; font-size: .8rem; }
-.ip-field > span { color: var(--muted); min-width: 5rem; }
+.device-ips { display: grid; gap: .12rem; margin: .35rem 0; }
+.ip-field { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; font-size: .78rem; }
+.ip-field > span { color: var(--muted); min-width: 4.7rem; }
 .ip-field code { flex: 1; overflow-wrap: anywhere; min-width: 0; }
-.ip-field button { display: inline-flex; align-items: center; padding: .3rem .5rem; }
+.ip-field button { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: .25rem .4rem; }
 
 .desktop-placeholder, .remote-screen { aspect-ratio: 16 / 9; width: 100%; min-width: 0; display: grid; place-content: center; justify-items: center; gap: .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: .65rem; overflow: hidden; color: var(--muted); font-size: .83rem; }
-.desktop-placeholder svg { width: 2.1rem; height: 2.1rem; opacity: .75; }
+.desktop-placeholder { gap: .15rem; padding: .2rem; text-align: center; font-size: .72rem; line-height: 1.2; }
+.desktop-placeholder svg { width: 1.35rem; height: 1.35rem; opacity: .75; }
+.desktop-placeholder span { max-width: 100%; overflow-wrap: anywhere; }
 .remote-screen { display: block; background: #10151e; }
 .remote-screen canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 .remote-view { margin: .5rem 0; }
@@ -144,18 +154,28 @@ footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 .remote-expanded .remote-screen { max-height: 80vh; width: 100%; }
 .remote-expanded .remote-screen canvas { max-height: 80vh; }
 
-/* A lone card should use the full available grid width. Keep the original
-   stacked card on phones; wide cards put the existing controls beside media.
-   No duplicate viewer, canvas, device state or network request. */
+/* Keep the idle preview and telemetry in the same compact row on phones,
+   tablets and desktops. An active viewer has full card width on narrow cards
+   so the code entry, screen and Stop control remain usable. */
 .device-visual, .device-details { min-width: 0; }
+.device-overview { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: .65rem; align-items: center; }
+.device-overview.revoked-overview { grid-template-columns: minmax(0, 1fr); }
+.revoked-overview .desktop-placeholder { aspect-ratio: auto; min-height: 44px; grid-auto-flow: column; align-items: center; }
 .device-grid > .device:only-child { grid-column: 1 / -1; }
-@media (min-width: 721px) {
-  .device-grid > .device:only-child .device-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    gap: clamp(.85rem, 2vw, 1.5rem);
-    align-items: start;
-  }
-  .device-grid > .device:only-child .device-details .metrics { margin-top: 0; }
-  .device-grid > .device:only-child .remote-view:not(.remote-expanded) { margin-top: 0; }
+.device { container-type: inline-size; }
+.has-live-view { grid-template-columns: minmax(0,1fr); gap: .35rem; }
+.has-live-view .metrics { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.remote-view:not(.remote-expanded) { margin: 0; }
+@container (min-width: 600px) {
+  .device-overview { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .has-live-view .metrics { grid-template-columns: minmax(0,1fr); }
+  .revoked-overview { grid-template-columns: minmax(0,1fr); }
+}
+/* Keep expanded viewing relative to the viewport, not the card's container. */
+.device:has(.remote-expanded) { container-type: normal; }
+@media (max-width: 360px) {
+  .device-overview { gap: .4rem; }
+  .desktop-placeholder { font-size: .68rem; }
+  .desktop-placeholder svg { width: 1.1rem; height: 1.1rem; }
+  .has-live-view .metrics { gap: .3rem; }
 }

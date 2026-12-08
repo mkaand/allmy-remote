@@ -95,6 +95,7 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
     if (await onEdit(device.id, draftName.trim(), draftIcon)) setEditing(false);
   }
   const lastSeen = device.last_seen === null ? "Never" : new Date(device.last_seen * 1000).toLocaleString();
+  const activeView = viewing && device.status === "online" && !!device.media_available;
   return <article className="panel device" aria-label={device.name}>
     <div className="device-head">
       <div className="device-icon"><DeviceIcon value={device.icon} platform={device.platform} /></div>
@@ -103,19 +104,21 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
     </div>
     <p className="last-seen">Last seen: {lastSeen}</p>
     <div className="device-body">
-      <div className="device-visual">
-        {viewing && device.status === "online" && device.media_available ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
-      </div>
-      <div className="device-details">
-        {device.status !== "revoked" && <><dl className="metrics">
+      <div className={"device-overview" + (activeView ? " has-live-view" : "") + (device.status === "revoked" ? " revoked-overview" : "")}>
+        <div className="device-visual">
+          {activeView ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
+        </div>
+        {device.status !== "revoked" && <dl className="metrics" aria-label="Host utilization; Disk is the system drive">
           <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />
           <Metric label="RAM" kind="ram" value={device.status === "online" ? device.metrics?.ram_percent : undefined} />
           <Metric label="Disk" kind="disk" value={device.status === "online" ? device.metrics?.disk_percent : undefined} />
-        </dl>
-        <p className="small metric-note">Host utilization · System drive · Remote access pending</p>
+        </dl>}
+      </div>
+      <div className="device-details">
+        {device.status !== "revoked" && <>
         <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
         <div className="actions">
-          <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Isolated view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
+          <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Authorized view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
           <button disabled title="Planned">Terminal</button>
         </div>
         </>}

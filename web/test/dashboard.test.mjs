@@ -260,15 +260,15 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
             return {left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height};
           };
           return {card:node.getBoundingClientRect().width, grid:node.parentElement.getBoundingClientRect().width,
-            visual:rect(".desktop-placeholder"), details:rect(".device-details")};
+            visual:rect(".desktop-placeholder"), metrics:rect(".metrics"), details:rect(".device-details")};
         });
         assert.ok(Math.abs(layout.card - layout.grid) < 2, "single card must fill grid");
         assert.ok(Math.abs(layout.visual.width / layout.visual.height - 16 / 9) < .03, "16:9 preview");
-        if (width > 720) {
-          assert.ok(layout.details.left >= layout.visual.right && Math.abs(layout.details.top-layout.visual.top) < 2, "single wide card should be horizontal");
-        } else {
-          assert.ok(layout.details.top >= layout.visual.bottom - 1 && Math.abs(layout.details.left-layout.visual.left) < 2, "single narrow card should be stacked");
-        }
+        assert.ok(layout.metrics.left >= layout.visual.right - 1, "preview and metrics must be side by side");
+        assert.ok(layout.details.top >= Math.max(layout.visual.bottom, layout.metrics.bottom) - 1, "IP and actions below overview");
+        assert.ok(layout.visual.width < layout.card * .65, "idle preview must not span the card");
+        assert.equal(await card.getByRole("button", {name:"Reveal internal IP",exact:true}).count(), 1);
+        assert.equal(await card.getByRole("button", {name:"Reveal external IP",exact:true}).count(), 1);
         assert.equal(await card.locator("canvas").count(), 0, "no idle canvas");
       }
     }
@@ -280,10 +280,10 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
         await page.setViewportSize({width,height:844});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"multi-device overflow");
         const boxes = await page.locator(".device-grid > .device").evaluateAll(cards=>cards.map(node=>{
-          const a=node.getBoundingClientRect(), v=node.querySelector(".desktop-placeholder").getBoundingClientRect(), d=node.querySelector(".device-details").getBoundingClientRect();
-          return {left:a.left,right:a.right,top:a.top,bottom:a.bottom,visualBottom:v.bottom,detailsTop:d.top};
+          const a=node.getBoundingClientRect(), v=node.querySelector(".desktop-placeholder").getBoundingClientRect(), m=node.querySelector(".metrics").getBoundingClientRect(), d=node.querySelector(".device-details").getBoundingClientRect();
+          return {left:a.left,right:a.right,top:a.top,bottom:a.bottom,visualRight:v.right,metricsLeft:m.left,overviewBottom:Math.max(v.bottom,m.bottom),detailsTop:d.top};
         }));
-        assert.ok(boxes.every(b=>b.detailsTop>=b.visualBottom-1),"multiple cards remain stacked internally");
+        assert.ok(boxes.every(b=>b.metricsLeft>=b.visualRight-1 && b.detailsTop>=b.overviewBottom-1),"multiple cards retain compact preview and metrics row");
         if (width > 720) {
           assert.ok(Math.abs(boxes[0].top-boxes[1].top)<2 && boxes[1].left>=boxes[0].right,"two-column grid");
           if (count===3) assert.ok(boxes[2].top>=boxes[0].bottom-1 && Math.abs(boxes[2].left-boxes[0].left)<2,"third card starts next row");
@@ -342,6 +342,11 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(await card.locator("canvas").count(),1,"tablet resize must retain one canvas");
     await page.setViewportSize({width:390,height:844});
     assert.equal(await card.locator("canvas").count(),1,"phone resize must retain one canvas");
+    assert.ok(await card.evaluate(node => {
+      const screen = node.querySelector(".remote-screen").getBoundingClientRect();
+      const overview = node.querySelector(".device-overview").getBoundingClientRect();
+      return screen.width >= overview.width - 2;
+    }), "active phone viewer must use full card width");
     await card.getByRole("button",{name:"Expand",exact:true}).click();
     assert.equal(await page.locator(".remote-expanded").count(),1);
     await page.getByRole("button",{name:"Reduce",exact:true}).click();

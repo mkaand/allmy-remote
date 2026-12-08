@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 // Config holds the local-only development listener settings.
@@ -15,6 +17,7 @@ type Config struct {
 	DataDir        string
 	Origin         string
 	TrustedProxyIP netip.Addr
+	MediaEnabled   bool
 }
 
 // LoadConfig allows only loopback listeners unless explicitly overridden for
@@ -60,5 +63,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{Address: address, DataDir: dir, Origin: origin, TrustedProxyIP: trusted}, nil
+	mediaFlag := strings.TrimSpace(getenv("ALLMY_MEDIA_ENABLED"))
+	if mediaFlag != "" && mediaFlag != "true" && mediaFlag != "false" {
+		return Config{}, fmt.Errorf("invalid ALLMY_MEDIA_ENABLED value")
+	}
+	if mediaFlag == "true" && (!trusted.IsValid() || u.Scheme != "https" || media.IsolatedOrigin(origin)) {
+		return Config{}, fmt.Errorf("media requires a public HTTPS origin and an explicit trusted proxy")
+	}
+	return Config{Address: address, DataDir: dir, Origin: origin, TrustedProxyIP: trusted, MediaEnabled: mediaFlag == "true"}, nil
 }

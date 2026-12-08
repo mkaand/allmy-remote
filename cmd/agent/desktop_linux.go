@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
+	"github.com/mkaand/allmy-remote/internal/capture"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
 	"golang.org/x/sys/unix"
 )
@@ -40,6 +41,7 @@ type desktopEvent struct {
 	exists bool
 	text   string
 	err    error
+	remote *linuxRemoteOffer
 }
 
 func cbool(value bool) C.int {
@@ -105,6 +107,13 @@ func runLinuxDesktop(auto bool) error {
 	var ready, busy, running, quitting bool
 	var cancel, cancelKeyring context.CancelFunc
 	var keyringErr error
+	var remote *linuxRemoteOffer
+	stopRemote := func() {
+		if remote != nil {
+			remote.cancel()
+			C.desktop_remote_close()
+		}
+	}
 	var retryTimer *time.Timer
 	retries := 0
 	defer func() {
@@ -151,14 +160,22 @@ func runLinuxDesktop(auto bool) error {
 		refresh()
 		s := state
 		go func() {
-			err := agent.RunWithTelemetry(work, s, http.DefaultClient, func(message string) {
+			report := func(message string) {
 				publish(desktopEvent{kind: "status", text: message})
-			}, telemetry.LinuxCollector())
+			}
+			var handle agent.ViewHandler
+			if capture.PortalAvailable(work) {
+				handle = func(control context.Context, request agent.ViewRequest) {
+					runLinuxRemoteOffer(control, s, request, publish)
+				}
+			}
+			err := agent.RunWithMedia(work, s, http.DefaultClient, report, telemetry.LinuxCollector(), handle)
 			publish(desktopEvent{kind: "stopped", err: err})
 		}()
 	}
 	quit := func() {
 		quitting = true
+		stopRemote()
 		if retryTimer != nil {
 			retryTimer.Stop()
 		}
@@ -245,7 +262,27 @@ func runLinuxDesktop(auto bool) error {
 					if !quitting {
 						desktopStatus(event.text)
 					}
+				case "remote-offer":
+					offer := event.remote
+					if offer == nil || offer.ctx.Err() != nil || quitting || !running || remote != nil {
+						if offer != nil {
+							offer.cancel()
+						}
+						break
+					}
+					remote = offer
+					var visible bool
+					desktopText(offer.code, func(raw *C.char) { visible = C.desktop_remote_open(raw) != 0 })
+					if !visible {
+						stopRemote()
+					}
+				case "remote-ended":
+					if remote == event.remote {
+						C.desktop_remote_close()
+						remote = nil
+					}
 				case "stopped":
+					stopRemote()
 					busy, running = false, false
 					if cancel != nil {
 						cancel()
@@ -308,6 +345,7 @@ func runLinuxDesktop(auto bool) error {
 			case C.ACTION_CONNECT:
 				connect()
 			case C.ACTION_DISCONNECT:
+				stopRemote()
 				if cancel != nil {
 					cancel()
 					desktopStatus("Disconnecting…")
@@ -356,6 +394,17 @@ func runLinuxDesktop(auto bool) error {
 				if mode == "auto" {
 					desktopApplyTheme(mode)
 				}
+			case C.ACTION_REMOTE_APPROVE:
+				if remote != nil && remote.ctx.Err() == nil && C.desktop_remote_accept() != 0 {
+					select {
+					case remote.approve <- struct{}{}:
+					default:
+					}
+				} else {
+					stopRemote()
+				}
+			case C.ACTION_REMOTE_STOP:
+				stopRemote()
 			case C.ACTION_HIDE:
 				if C.desktop_hide() == 0 {
 					desktopStatus("System tray unavailable; keeping the window visible.")

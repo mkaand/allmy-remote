@@ -87,6 +87,9 @@ func Run(ctx context.Context, cfg Config) error {
 	auth := NewAuth(store, cfg.Origin)
 	auth.devices.trustedProxy = cfg.TrustedProxyIP
 	defer auth.devices.Close()
+	if cfg.MediaEnabled && !enableProxiedMedia(auth) {
+		return errors.New("media configuration rejected")
+	}
 	if err := auth.close(ctx); err != nil {
 		return fmt.Errorf("expire old sessions: %w", err)
 	}

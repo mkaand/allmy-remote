@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,8 +18,8 @@ import (
 	"github.com/mkaand/allmy-remote/internal/media"
 )
 
-// mediaCoordinator is explicitly installed only in an isolated TLS harness.
-// The normal Run path never enables it. All mutable records are protected by
+// mediaCoordinator is disabled by default. It is installed only in an isolated
+// TLS harness or by explicit trusted-proxy opt-in. Mutable records are protected by
 // DeviceRegistry.mu, including authentication mutation and session admission.
 type mediaCoordinator struct {
 	auth       *Auth
@@ -29,6 +30,7 @@ type mediaCoordinator struct {
 	closeOnce  sync.Once
 	admission  chan struct{}
 	window     time.Time
+	proxied    bool
 	attempts   int
 }
 
@@ -45,11 +47,33 @@ type mediaRecord struct {
 // enableIsolatedMedia must be called before constructing Handler and before
 // starting any device connections. No configuration or production route enables it.
 func enableIsolatedMedia(a *Auth) bool {
-	if a == nil || !media.IsolatedOrigin(a.origin) || a.devices.media != nil {
+	if a == nil || !media.IsolatedOrigin(a.origin) {
+		return false
+	}
+	return enableMedia(a, false)
+}
+
+// Proxied mode requires an explicit, independently verified TLS/access
+// boundary. The immediate peer must overwrite all trusted headers.
+func enableProxiedMedia(a *Auth) bool {
+	if a == nil || !a.devices.trustedProxy.IsValid() || media.IsolatedOrigin(a.origin) {
+		return false
+	}
+	u, err := url.Parse(a.origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	return enableMedia(a, true)
+}
+
+func enableMedia(a *Auth, proxied bool) bool {
+	if a == nil || a.devices.media != nil {
 		return false
 	}
 	m := &mediaCoordinator{
 		auth:      a,
+		proxied:   proxied,
 		hub:       media.NewHub(),
 		records:   make(map[string]*mediaRecord),
 		admission: make(chan struct{}, 8),
@@ -62,10 +86,19 @@ func enableIsolatedMedia(a *Auth) bool {
 
 func (m *mediaCoordinator) localRequest(r *http.Request) bool {
 	u, err := url.Parse(m.auth.origin)
+	if err != nil || r.Host != u.Host || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return false
+	}
+	if m.proxied {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		proto := r.Header.Values("X-Forwarded-Proto")
+		return err == nil && peer.Addr().Zone() == "" &&
+			peer.Addr().Unmap() == m.auth.devices.trustedProxy &&
+			len(proto) == 1 && proto[0] == "https"
+	}
 	host, _, splitErr := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
-	return err == nil && splitErr == nil && ip != nil && ip.IsLoopback() &&
-		r.TLS != nil && r.Host == u.Host && r.URL.RawQuery == "" && !r.URL.ForceQuery
+	return splitErr == nil && ip != nil && ip.IsLoopback() && r.TLS != nil
 }
 
 func (m *mediaCoordinator) bindLocked(c *deviceConnection) bool {
@@ -233,10 +266,21 @@ func (m *mediaCoordinator) guard(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (m *mediaCoordinator) viewerBoundary(r *http.Request) bool {
+	if !m.localRequest(r) {
+		return false
+	}
+	if !m.proxied {
+		return true
+	}
+	verified := r.Header.Values("X-AllMy-Verified-Viewer")
+	return len(verified) == 1 && verified[0] == "1"
+}
+
 func (m *mediaCoordinator) operatorLocked(r *http.Request) ([32]byte, bool) {
 	hash, ok := cookieHash(r)
 	origins := r.Header.Values("Origin")
-	return hash, ok && len(origins) == 1 && origins[0] == m.auth.origin &&
+	return hash, ok && m.viewerBoundary(r) && len(origins) == 1 && origins[0] == m.auth.origin &&
 		m.loginValidLocked(r.Context(), hash)
 }
 
@@ -254,7 +298,7 @@ func (m *mediaCoordinator) agentLocked(r *http.Request, rec *mediaRecord, keyReq
 		return false
 	}
 	var id string
-	err := m.auth.store.db.QueryRowContext(r.Context(), "SELECT id FROM devices WHERE credential_hash=? AND revoked_at IS NULL AND platform='windows'", hash[:]).Scan(&id)
+	err := m.auth.store.db.QueryRowContext(r.Context(), "SELECT id FROM devices WHERE credential_hash=? AND revoked_at IS NULL AND platform IN ('windows','linux')", hash[:]).Scan(&id)
 	c := m.connectionLocked(rec.session.Binding)
 	if err != nil || id != rec.session.Binding.Device || c == nil {
 		return false
@@ -289,6 +333,10 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	c := d.active[input.Device]
 	if c == nil || c.generation == 0 || m.connectionLocked(media.Binding{Device: input.Device, Generation: c.generation}) == nil {
 		status(w, 409, "device_unavailable")
+		return
+	}
+	if (m.proxied || c.secureOnly) && !input.Secure {
+		status(w, 403, "secure_media_required")
 		return
 	}
 	for id, rec := range m.records {
@@ -440,7 +488,11 @@ func (m *mediaCoordinator) attachViewer(w http.ResponseWriter, r *http.Request) 
 		status(w, 403, "forbidden")
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.SecureProtocol, media.Protocol}, CompressionMode: websocket.CompressionDisabled})
+	protocols := []string{media.SecureProtocol}
+	if !m.proxied {
+		protocols = append(protocols, media.Protocol)
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
 	}

@@ -6,6 +6,7 @@ import (
 )
 
 const ControlProtocol = "allmy.control.media.v1"
+const SecureControlProtocol = "allmy.control.media.v2"
 
 // Offer is carried only in a negotiated heartbeat acknowledgement.
 // ConnectionKey is a short-lived proof of the current control connection;
@@ -17,7 +18,7 @@ type Offer struct {
 }
 
 // IsolatedOrigin is deliberately narrower than the normal HTTPS origin.
-// Until production acceptance, both ends support media only on loopback TLS.
+// Legacy plaintext fixtures are restricted to loopback TLS.
 func IsolatedOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {

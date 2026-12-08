@@ -39,8 +39,9 @@ const (
 	idAuto    = 110
 	idDark    = 111
 	idPreview = 112
-	idStopView = 113
 )
+
+const idStopView = 113
 
 type windowClass struct {
 	Size, Style                        uint32
@@ -228,7 +229,7 @@ func createRemoteIcon(instance uintptr) uintptr {
 
 func (u *nativeUI) notify(action uintptr, text string) bool {
 	icon := u.icon
-	if u.remoteViewing() {
+	if u.preview != nil && u.preview.remote != nil {
 		icon = u.remoteIcon
 		text = "Remote view active - right-click to stop"
 	}

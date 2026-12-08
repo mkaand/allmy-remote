@@ -80,7 +80,7 @@ func (d *DeviceRegistry) writeThumbnail(w http.ResponseWriter, r *http.Request) 
 		status(w, 404, "not_found")
 		return
 	}
-	if r.Header.Get("Content-Type") != "image/jpeg" {
+	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != d.media.auth.origin || r.Header.Get("Content-Type") != "image/jpeg" {
 		status(w, 400, "invalid_thumbnail")
 		return
 	}

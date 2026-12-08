@@ -330,6 +330,9 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 	p.destroy()
 	u.preview = nil
 	u.refresh()
+	if p.remote != nil && u.tray {
+		u.notify(1, u.appearance.statusText)
+	}
 	if u.exiting {
 		u.quit()
 		return

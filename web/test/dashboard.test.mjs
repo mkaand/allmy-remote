@@ -317,10 +317,12 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       return Buffer.concat([header,cipher.update(jpeg),cipher.final(),cipher.getAuthTag()]);
     };
     wireFrame = makeFrame(32);
+    let thumbnailBody, thumbnailWrites = 0;
+    const thumbnailAt = Date.now();
     await page.route("**/api/v1/devices", async route => {
       const response = await route.fetch();
       const devices = await response.json();
-      await route.fulfill({response,json:devices.map(d=>({...d,status:"online",media_available:true}))});
+      await route.fulfill({response,json:devices.map(d=>({...d,status:"online",media_available:true,...(thumbnailBody ? {thumbnail_at:thumbnailAt} : {})}))});
     });
     await page.route("**/api/v1/media/request", route=>{
       assert.equal(route.request().postDataJSON().secure, true);
@@ -329,8 +331,6 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     });
     await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
     await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
-    let thumbnailBody, thumbnailWrites = 0;
-    const thumbnailAt = Date.now();
     await page.route("**/api/v1/devices/*/thumbnail", route => {
       if (route.request().method() === "POST") {
         thumbnailWrites++;
@@ -367,6 +367,9 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
     await card.getByAltText("Last desktop thumbnail").waitFor();
     assert.equal(thumbnailWrites,1,"one rendered thumbnail, no idle capture");
+    await page.reload();
+    await card.getByAltText("Last desktop thumbnail").waitFor();
+    assert.equal(await card.locator("canvas").count(),0,"refresh retains thumbnail, not capture");
     wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
     await card.getByRole("button",{name:"Desktop"}).click();
     for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));

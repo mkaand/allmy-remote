@@ -271,10 +271,10 @@ func runLinuxDesktop(auto bool) error {
 						break
 					}
 					remote = offer
-					var visible bool
-					desktopText(offer.code, func(raw *C.char) { visible = C.desktop_remote_open(raw) != 0 })
-					if !visible {
+					if C.desktop_remote_open() == 0 {
 						stopRemote()
+					} else {
+						offer.ready <- struct{}{}
 					}
 				case "remote-ended":
 					if remote == event.remote {
@@ -393,15 +393,6 @@ func runLinuxDesktop(auto bool) error {
 			case C.ACTION_SYSTEM_THEME:
 				if mode == "auto" {
 					desktopApplyTheme(mode)
-				}
-			case C.ACTION_REMOTE_APPROVE:
-				if remote != nil && remote.ctx.Err() == nil && C.desktop_remote_accept() != 0 {
-					select {
-					case remote.approve <- struct{}{}:
-					default:
-					}
-				} else {
-					stopRemote()
 				}
 			case C.ACTION_REMOTE_STOP:
 				stopRemote()

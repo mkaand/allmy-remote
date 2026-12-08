@@ -166,9 +166,9 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 		}})
 	}
 	if handle != nil {
-		mediaProtocols := []string{media.SecureControlProtocol}
+		mediaProtocols := []string{media.AutomaticControlProtocol}
 		if media.IsolatedOrigin(s.Origin) {
-			mediaProtocols = append(mediaProtocols, media.ControlProtocol)
+			mediaProtocols = append(mediaProtocols, media.SecureControlProtocol, media.ControlProtocol)
 		}
 		protocols = append(mediaProtocols, protocols...)
 	}
@@ -188,7 +188,8 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 		return err
 	}
 	online()
-	secureControl := conn.Subprotocol() == media.SecureControlProtocol
+	automatic := conn.Subprotocol() == media.AutomaticControlProtocol
+	secureControl := automatic || conn.Subprotocol() == media.SecureControlProtocol
 	mediaNegotiated := handle != nil && (secureControl || (media.IsolatedOrigin(s.Origin) && conn.Subprotocol() == media.ControlProtocol))
 	negotiated := collect != nil && (conn.Subprotocol() == telemetry.Protocol || mediaNegotiated)
 	controlCtx, cancelControl := context.WithCancel(ctx)
@@ -220,6 +221,9 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 				return err
 			}
 			if offer != nil {
+				if (automatic && !token(offer.SessionSecret, 16)) || (!automatic && offer.SessionSecret != "") {
+					return errors.New("invalid automatic media offer")
+				}
 				if secureControl && !offer.Secure {
 					return errors.New("plaintext media offer denied")
 				}

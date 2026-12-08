@@ -8,12 +8,12 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_APPROVE, ACTION_REMOTE_STOP };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
-static GtkWidget *remote_window, *remote_label, *remote_code, *remote_approve, *remote_stop;
+static GtkWidget *remote_window, *remote_label, *remote_stop;
 static AppIndicator *indicator;
 static GSettings *system_settings;
 static GQueue actions = G_QUEUE_INIT;
@@ -265,10 +265,10 @@ static void remote_unmap(GtkWidget *widget, gpointer data) {
     (void)widget; (void)data;
     if (remote_window) queue_action(ACTION_REMOTE_STOP);
 }
-static int desktop_remote_open(const char *code) {
+static int desktop_remote_open(void) {
     if (remote_window) return 0;
     remote_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - view request");
+    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - STOP sharing");
     gtk_window_set_keep_above(GTK_WINDOW(remote_window), TRUE);
     gtk_window_set_resizable(GTK_WINDOW(remote_window), FALSE);
     gtk_window_set_deletable(GTK_WINDOW(remote_window), TRUE);
@@ -278,13 +278,10 @@ static int desktop_remote_open(const char *code) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_container_set_border_width(GTK_CONTAINER(box), 20);
     gtk_container_add(GTK_CONTAINER(remote_window), box);
-    remote_label = gtk_label_new("An authenticated operator requests a view-only session.\nShare the code only with the intended viewer.\nSelect one monitor in the system dialog after approval.");
+    remote_label = gtk_label_new("Authorized paired-device view.\nSelect a monitor if required by the operating system.\nStop to end sharing.");
     gtk_label_set_line_wrap(GTK_LABEL(remote_label), TRUE);
     gtk_box_pack_start(GTK_BOX(box), remote_label, FALSE, FALSE, 0);
-    remote_code = gtk_label_new(code);
-    gtk_box_pack_start(GTK_BOX(box), remote_code, FALSE, FALSE, 0);
-    remote_approve = add_button(box, "Approve view", ACTION_REMOTE_APPROVE);
-    remote_stop = add_button(box, "Deny", ACTION_REMOTE_STOP);
+    remote_stop = add_button(box, "Stop sharing", ACTION_REMOTE_STOP);
     gtk_widget_set_can_default(remote_stop, TRUE);
     gtk_widget_grab_default(remote_stop);
     gtk_widget_show_all(remote_window);
@@ -292,23 +289,12 @@ static int desktop_remote_open(const char *code) {
     gtk_window_present(GTK_WINDOW(remote_window));
     return gtk_widget_get_mapped(remote_window);
 }
-static int desktop_remote_accept(void) {
-    if (!remote_window || !gtk_widget_get_mapped(remote_window)) return 0;
-    gtk_label_set_text(GTK_LABEL(remote_code), "");
-    gtk_label_set_text(GTK_LABEL(remote_label), "Remote view authorized. Waiting for viewer proof / system screen selection.\nStop to end screen sharing at any time.");
-    gtk_widget_hide(remote_approve);
-    gtk_button_set_label(GTK_BUTTON(remote_stop), "Stop sharing");
-    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - STOP sharing");
-    gtk_widget_grab_focus(remote_stop);
-    return 1;
-}
 static void desktop_remote_close(void) {
     if (!remote_window) return;
     GtkWidget *old = remote_window;
     remote_window = NULL;
-    gtk_label_set_text(GTK_LABEL(remote_code), "");
     gtk_widget_destroy(old);
-    remote_label = remote_code = remote_approve = remote_stop = NULL;
+    remote_label = remote_stop = NULL;
 }
 static void desktop_destroy(void) {
     desktop_remote_close();

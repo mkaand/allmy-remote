@@ -1,5 +1,7 @@
 # Isolated encrypted media v2 — Sprint 3A.5b
 
+Historical protocol fixture: the current paired-device flow uses secure control v3 and server-provisioned session material without a manual code. See [live remote desktop](live-remote-desktop.md).
+
 ## Trust boundary
 
 The native Windows remote-view entry point and web viewer require v2; the
@@ -9,8 +11,10 @@ v1 remains for isolated regression fixtures only; secure attachments never
 fall back. Encrypted content is confidential against a relay without the
 endpoint secret, assuming trustworthy endpoints and viewer code. A malicious
 server supplying modified browser JavaScript could steal that secret.
-Production requires trusted distribution, origin isolation, MFA, independent
-security review and real-device acceptance. Traffic timing, size, sequence,
+This document records the Sprint 3A.5b isolated protocol. For the later
+vendor-independent HTTPS deployment and optional external access hardening,
+see [live remote desktop](live-remote-desktop.md). Real-device acceptance
+and trusted endpoint distribution remain important. Traffic timing, size, sequence,
 dimensions and session/control metadata remain visible; denial of service and
 fabricated flow-control ACKs are not prevented.
 

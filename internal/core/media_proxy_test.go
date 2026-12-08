@@ -74,8 +74,8 @@ func TestMediaConfigOptIn(t *testing.T) {
 	}
 }
 
-// Use a real application login. The trusted proxy assertion is an additional
-// requirement, not a substitute for either the cookie or exact Origin.
+// A normal HTTPS reverse proxy is sufficient. No external identity header
+// grants authority or is required; application login and exact Origin remain mandatory.
 func TestProxiedMediaViewerAuthorization(t *testing.T) {
 	s, _ := testStore(t)
 	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
@@ -103,12 +103,14 @@ func TestProxiedMediaViewerAuthorization(t *testing.T) {
 		cookie             bool
 		want               int
 	}{
-		{"verified", "172.19.0.1:1234", a.origin, []string{"1"}, true, 409},
-		{"missing assertion", "172.19.0.1:1234", a.origin, nil, true, 403},
-		{"duplicate assertion", "172.19.0.1:1234", a.origin, []string{"1", "1"}, true, 403},
+		{"ordinary HTTPS proxy", "172.19.0.1:1234", a.origin, nil, true, 409},
+		{"ignored legacy header", "172.19.0.1:1234", a.origin, []string{"1"}, true, 409},
+		{"ignored duplicate header", "172.19.0.1:1234", a.origin, []string{"1", "1"}, true, 409},
 		{"forged peer", "172.19.0.2:1234", a.origin, []string{"1"}, true, 403},
 		{"wrong origin", "172.19.0.1:1234", "https://other.example.com", []string{"1"}, true, 403},
+		{"missing origin", "172.19.0.1:1234", "", nil, true, 403},
 		{"missing cookie", "172.19.0.1:1234", a.origin, []string{"1"}, false, 403},
+		{"no external identity or cookie", "172.19.0.1:1234", a.origin, nil, false, 403},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, a.origin+"/api/v1/media/request", strings.NewReader(`{"device":"not-online","secure":true}`))

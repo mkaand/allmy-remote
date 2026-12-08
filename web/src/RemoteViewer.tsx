@@ -56,27 +56,19 @@ function acknowledge(ws: WebSocket, sequence: bigint) {
 export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const stopRef = useRef<() => void>(() => {});
-  const [status, setStatus] = useState("Waiting for local approval…");
+  const [status, setStatus] = useState("Connecting to device…");
   const [expanded, setExpanded] = useState(false);
-  const [needCode, setNeedCode] = useState(false);
-  const codeInput = useRef<HTMLInputElement>(null);
-  const submitCode = useRef<(value: string) => void>(() => {});
   useEffect(() => {
     const ctrl = new AbortController();
     let session = "", ws: WebSocket | undefined, timer: number | undefined;
     let url = "", image: HTMLImageElement | undefined;
     let decoding = false, stopped = false;
     let secure: Awaited<ReturnType<typeof createSecureViewer>> | undefined;
-    let resolveCode: ((value: string | null) => void) | undefined;
     function stop(notify = true) {
       if (stopped) return;
       stopped = true;
       ctrl.abort();
-      resolveCode?.(null); resolveCode = undefined;
-      submitCode.current = () => {};
-      if (codeInput.current) codeInput.current.value = "";
       secure?.close(); secure = undefined;
-      if (notify) setNeedCode(false);
       if (timer !== undefined) window.clearTimeout(timer);
       if (image) { image.onload = image.onerror = null; image.src = ""; image = undefined; }
       if (url) { URL.revokeObjectURL(url); url = ""; }
@@ -102,11 +94,11 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
       socket.onopen = () => {
         if (stopped || !secure || socket.protocol !== "allmy.media.v2") { stop(); return; }
         if (timer !== undefined) window.clearTimeout(timer);
-        timer = undefined;
+        timer = window.setTimeout(() => stop(), 60000);
         socket.send(JSON.stringify({session, ticket}));
         socket.send(secure.proof);
         secure.proof.fill(0);
-        setStatus("Connecting to approved session…");
+        setStatus("Starting encrypted view…");
       };
       socket.onclose = socket.onerror = () => stop();
       socket.onmessage = async event => {
@@ -168,23 +160,10 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
         if (!TOKEN.test(result.session)) { stop(); return; }
         session = result.session;
         if (stopped) { void api.mediaStop(session).catch(() => {}); return; }
-        setStatus("Enter the one-time code from the local device, then approve on that device.");
-        setNeedCode(true);
-        timer = window.setTimeout(() => stop(), 60000);
-        const code = await new Promise<string | null>(resolve => {
-          resolveCode = resolve;
-          submitCode.current = value => resolve(value);
-        });
-        resolveCode = undefined;
-        submitCode.current = () => {};
-        if (stopped || code === null) return;
-        if (timer !== undefined) window.clearTimeout(timer);
-        timer = undefined;
-        setNeedCode(false);
-        const derived = await createSecureViewer(code, session);
+        const derived = await createSecureViewer(result.session_secret, session);
         if (stopped) { derived.close(); return; }
         secure = derived;
-        setStatus("Waiting for local approval…");
+        setStatus("Connecting to paired device…");
         void poll();
       } catch { if (!stopped) stop(); }
     }
@@ -199,16 +178,6 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
   return <section className={"remote-view" + (expanded ? " remote-expanded" : "")} aria-label="Remote desktop viewer">
     <div className="remote-screen"><canvas ref={canvas} width={1} height={1} aria-label="Authorized desktop image" /></div>
     <p role="status" className="small">{status}</p>
-    {needCode && <form onSubmit={event => {
-      event.preventDefault();
-      if (!codeInput.current) return;
-      const code = codeInput.current.value.trim();
-      codeInput.current.value = "";
-      submitCode.current(code);
-    }}>
-      <label>One-time view code<input ref={codeInput} type="password" autoComplete="off" spellCheck={false} maxLength={22} required minLength={22} /></label>
-      <button type="submit">Verify code</button>
-    </form>}
     <div className="actions">
       <button type="button" onClick={() => setExpanded(v => !v)}>{expanded ? "Reduce" : "Expand"}</button>
       <button type="button" className="danger" onClick={() => stopRef.current()}>Stop view</button>

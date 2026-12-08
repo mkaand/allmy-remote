@@ -1,14 +1,14 @@
-// WebCrypto endpoint only. The relay receives neither the local code nor keys.
+// WebCrypto derives per-session keys from the authenticated server response.
 const encoder = new TextEncoder();
 const HEADER = 20;
 const TAG = 16;
 const MAX_PAYLOAD = 1 << 20;
 
 function decodeCanonical(value: string, size: number): Uint8Array<ArrayBuffer> {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid session code");
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid session secret");
   const raw = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
   if (raw.length !== size || btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") !== value)
-    throw new Error("Invalid session code");
+    throw new Error("Invalid session secret");
   return Uint8Array.from(raw, c => c.charCodeAt(0));
 }
 

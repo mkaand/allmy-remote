@@ -37,7 +37,7 @@ async function request<T>(path: string, method = "GET", body?: unknown, signal?:
 
 export const api = {
   version: (signal?: AbortSignal) => request<{version: string}>("/version", "GET", undefined, signal),
-  mediaRequest: (device: string, signal: AbortSignal) => request<{session: string}>("/media/request", "POST", {device, secure: true}, signal),
+  mediaRequest: (device: string, signal: AbortSignal) => request<{session: string; session_secret: string}>("/media/request", "POST", {device, secure: true}, signal),
   mediaStatus: (session: string, signal: AbortSignal) => request<{state: string; ticket?: string}>("/media/status", "POST", {session}, signal),
   mediaStop: (session: string) => request<{status: string}>("/media/stop", "POST", {session}, AbortSignal.timeout(3000)),
   session: (signal?: AbortSignal) => request<{status: string}>("/session", "GET", undefined, signal),

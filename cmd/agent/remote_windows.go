@@ -6,7 +6,6 @@ import (
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/capture"
-	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 type remoteUIOffer struct {
@@ -15,7 +14,7 @@ type remoteUIOffer struct {
 	done    chan struct{}
 }
 
-// The control reader stays responsive while the UI thread handles consent.
+// The control reader stays responsive while the UI thread starts capture.
 // A single mailbox is sufficient; late/canceled offers are never approved.
 func (u *nativeUI) handleRemoteOffer(ctx context.Context, request agent.ViewRequest) {
 	offer := &remoteUIOffer{ctx: ctx, request: request, done: make(chan struct{})}
@@ -59,7 +58,7 @@ func (u *nativeUI) dispatchRemoteOffer() {
 		return
 	}
 	u.remotePrompt = true
-	u.requestRemoteView(offer.ctx, offer.request.Approve)
+	u.requestRemoteView(offer.ctx, offer.request)
 	u.remotePrompt = false
 	p := u.preview
 	if p == nil || p.remote == nil {
@@ -73,28 +72,28 @@ func (u *nativeUI) dispatchRemoteOffer() {
 }
 
 // requestRemoteView runs only on the UI thread. The callback obtains the
-// ticket after consent and indicator setup. Control loss cancels the parent.
-func (u *nativeUI) requestRemoteView(parent context.Context, approve func(context.Context) (agent.MediaGrant, error)) {
-	if approve == nil || !u.busy || u.cancel == nil || !u.state.Valid() {
+// ticket after automatic indicator setup. Control loss cancels the parent.
+func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewRequest) {
+	if !u.busy || u.cancel == nil || !u.state.Valid() {
 		return
 	}
-	secret, err := media.NewMediaSecret()
+	secret, err := request.AutomaticSecret()
 	if err != nil {
 		return
 	}
 	state := u.state
-	u.openRemotePreview(parent, media.MediaCode(secret), func(ctx context.Context, allowed func() bool) error {
-		defer clear(secret[:])
+	u.openRemotePreview(parent, func(ctx context.Context, allowed func() bool) error {
+		defer clear(secret)
 		if ctx.Err() != nil || !allowed() {
 			return context.Canceled
 		}
-		grant, err := approve(ctx)
+		grant, err := request.Approve(ctx)
 		if err != nil {
 			return err
 		}
-		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary, secret[:])
+		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary, secret)
 	})
 	if u.preview == nil || u.preview.remote == nil {
-		clear(secret[:])
+		clear(secret)
 	}
 }

@@ -356,14 +356,10 @@ func (u *nativeUI) openPreview() {
 	u.openCapture(context.Background(), nil)
 }
 
-// openRemotePreview is the UI-thread-only entry point for a future trusted
-// coordinator. The callback must obtain a fresh ticket only after this
-// consent and visible indicator; no network-driven caller is wired yet.
-func (u *nativeUI) openRemotePreview(parent context.Context, code string, run func(context.Context, func() bool) error) {
+// openRemotePreview starts an authorized paired-device view without a prompt.
+// The existing visible Stop window and desktop/session safety gates remain.
+func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
 	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
-		return
-	}
-	if !alert(u.hwnd, "Allow encrypted VIEW of the primary display? Share this one-time code only with the intended viewer through a trusted separate channel, never the relay or a chat log. Enter it in the viewer before approving.\n\n"+code+"\n\nNo keyboard, mouse or clipboard access. Close, minimize or Stop ends sharing.", true) {
 		return
 	}
 	u.openCapture(parent, run)
@@ -395,6 +391,10 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 	}
 	w, h := min(780*u.dpi/96, int(work.Right-work.Left)), min(530*u.dpi/96, int(work.Bottom-work.Top))
 	x, y := int(work.Left)+(int(work.Right-work.Left)-w)/2, int(work.Top)+(int(work.Bottom-work.Top)-h)/2
+	if remote != nil {
+		w, h = min(380*u.dpi/96, int(work.Right-work.Left)), min(220*u.dpi/96, int(work.Bottom-work.Top))
+		x, y = int(work.Right)-w, int(work.Bottom)-h
+	}
 	title := "AllMy Remote | Local Preview"
 	if remote != nil {
 		title = "AllMy Remote | Remote View Session"

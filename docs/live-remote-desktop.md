@@ -1,6 +1,6 @@
 # Live remote desktop: Sprint 3A.5c (development preview)
 
-This is a view-only, supervised implementation. Production media remains
+This is a paired-device view-only implementation. Production media remains
 disabled by default. No hardware or deployment acceptance is implied.
 
 ## Native Linux capture
@@ -8,9 +8,8 @@ disabled by default. No hardware or deployment acceptance is implied.
 The GTK agent probes the local unlocked Wayland login and the desktop portal's
 monitor-sharing support without requesting permission. If unavailable at
 connect time, it remains a presence agent; reconnect after resolving the
-desktop session. The CLI remains presence-only. The desktop agent requests
-explicit local approval, shows the one-time secret, and exposes a separate
-Stop window before obtaining the media grant. After successful encrypted
+desktop session. The CLI remains presence-only. The desktop agent automatically accepts authenticated paired-device offers
+and exposes a separate Stop window before obtaining the media grant. After successful encrypted
 viewer proof, the screen-cast source creates a transient portal session,
 requests one monitor, starts native selection/consent, and consumes only the
 portal-provided PipeWire remote FD and authorized node. It never connects to
@@ -23,28 +22,51 @@ PipeWire failure and an inactive/locked/remote login terminate capture. The
 GNOME/Wayland lock behavior and Stop visibility require real-hardware
 verification. The GTK keep-above hint is not a guarantee on Wayland.
 
-## Proxy activation contract (not enabled)
+## Proxy activation contract
 
-The optional application setting `ALLMY_MEDIA_ENABLED=true` requires an
-explicit `ALLMY_TRUSTED_PROXY_IP` and a non-loopback HTTPS origin. It must
-not be set in production until the owner approves activation after the
-acceptance gates. Existing compose/updater defaults are unchanged.
+The application supports any correctly configured HTTPS reverse proxy. No
+Cloudflare account, external identity provider, special viewer assertion
+header or additional authentication service is required. Enable paired-device
+viewing with:
 
-The reverse proxy must isolate the upstream listener, validate the public
-host and TLS boundary, overwrite `X-Forwarded-Proto: https`, remove any
-client-supplied `X-AllMy-Verified-Viewer`, and insert exactly
-`X-AllMy-Verified-Viewer: 1` for browser operator requests only after
-cryptographically verifying the configured access policy (including issuer,
-audience, signature, expiry and required MFA). Do not copy unvalidated
-Cloudflare headers or trust incoming forwarding chains. Agent routes require
-enrolled device bearer credentials, current connection binding and
-single-use tickets; no browser Origin is accepted on those routes. The
-browser additionally requires current application login and exact Origin.
-The application does not independently verify Cloudflare Access JWTs;
-correct trusted-proxy implementation and external bypass-negative testing
-are mandatory before enabling this option.
+```yaml
+environment:
+  ALLMY_ORIGIN: https://remote.example.com
+  ALLMY_TRUSTED_PROXY_IP: <actual immediate private proxy peer>
+  ALLMY_MEDIA_ENABLED: "true"
+```
 
-Public media negotiation uses secure control v2 and media v2 only. Plaintext
+The existing backend listener must remain private. Use a trusted TLS
+certificate, forward the exact configured Host, overwrite
+`X-Forwarded-Proto` from the actual HTTPS connection, and support HTTP/1.1
+WebSocket upgrades. For example, a dedicated Nginx HTTPS location can use
+`proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;`,
+`proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, and
+`proxy_set_header Connection $connection_upgrade;` with the standard
+http-context Upgrade map. Adapt the Host setting for a non-default port.
+Do not accept forwarding chains or publish the backend port.
+
+Viewer authorization uses the application's secure session cookie, exact
+Origin, current login, and one-use ticket. Agent authorization uses the
+enrolled device bearer credential and current control-connection binding.
+No external identity header, including the former
+`X-AllMy-Verified-Viewer`, grants authority. Viewer proof remains mandatory before capture. The trusted server generates
+fresh random session material and delivers it only to the authenticated
+requesting browser and current enrolled device. No manual code or app-level
+approval is required. Operating-system capture permissions still apply. External access policies,
+MFA, VPNs and origin restrictions are optional deployment hardening. If an
+edge policy is used, direct origin access can bypass that policy unless
+the operator independently restricts it; application authentication and
+the paired-device authorization still applies. The application does not verify external JWTs.
+
+Media stays off unless explicitly enabled. For existing automatic-updater
+installations, use the media-aware updater and deliberately repin the
+validated Compose fingerprint under the maintenance lock; do not disable
+drift detection. See automatic-updater.md.
+
+Public media negotiation uses automatic secure control v3 and media v2 only.
+Older agents remain presence-only until upgraded. The server is trusted with
+session key material; encryption is not end-to-end against the server. Plaintext
 fixtures remain isolated to the loopback TLS harness. New native clients
 offer secure control while preserving telemetry fallback for a disabled or
 older server. Browser HTTPS and visibility guards remain in addition to
@@ -54,14 +76,13 @@ server authorization.
 
 - Both platform builds and encrypted synthetic lifecycle tests must pass.
 - Install matching verified Windows/Linux artifacts; no developer toolchain
-  on real devices. Test portal consent, proof, stop/lock, session switch,
+  on real devices. Test system portal permission, proof, stop/lock, session switch,
   disconnect, logout/revocation, and resource recovery.
-- Test the proxy trust boundary and denied origin-bypass cases independently.
+- Verify private backend binding, trusted HTTPS forwarding and application authorization. Test any optional edge policy and its origin restrictions separately.
 - Measure active FPS, encoding time, resource use, bandwidth, latency where
   measurable, and concurrent-session memory under the existing server cap.
-- Confirm desktop, iPhone and iPad usability and one-time-code transfer.
-- Review endpoint/browser-origin trust, MFA, unsigned client distribution
-  and any remaining independent security review requirements.
+- Confirm one-click desktop, iPhone and iPad usability.
+- Review endpoint/browser-origin trust and unsigned client distribution. Additional MFA and independent security review are recommended for deployments requiring stronger protection.
 
-Remote input, clipboard, unattended access, permanent permission restore,
+Remote input, clipboard, permanent OS permission restore,
 and automatic signed client updates are outside this milestone.

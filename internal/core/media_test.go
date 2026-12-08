@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image/jpeg"
 	"io"
@@ -176,7 +177,6 @@ func testAuthenticatedMediaLifecycle(t *testing.T, platform string) {
 			t.Fatal(err)
 		}
 	}
-	secret := bytes.Repeat([]byte{7}, media.SecretSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	online, offered, approved, captured, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -193,10 +193,12 @@ func testAuthenticatedMediaLifecycle(t *testing.T, platform string) {
 				}
 			}
 		}, nil, func(control context.Context, request agent.ViewRequest) {
-			if !request.Secure() {
-				result <- media.ErrDenied
+			secret, err := request.AutomaticSecret()
+			if err != nil {
+				result <- err
 				return
 			}
+			defer clear(secret)
 			close(offered)
 			select {
 			case <-consent:
@@ -223,7 +225,8 @@ func testAuthenticatedMediaLifecycle(t *testing.T, platform string) {
 	}()
 	mediaAwait(t, online)
 	var request struct {
-		Session string `json:"session"`
+		Session       string `json:"session"`
+		SessionSecret string `json:"session_secret"`
 	}
 	device := map[string]any{"device": f.state.ID, "secure": true}
 	f.post(t, "/api/v1/media/request", map[string]any{"device": f.state.ID}, 403, nil)
@@ -265,6 +268,11 @@ func testAuthenticatedMediaLifecycle(t *testing.T, platform string) {
 	readCtx, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
 	viewer := f.viewer(t, readCtx, request.Session, ticket)
+	secret, err := base64.RawURLEncoding.Strict().DecodeString(request.SessionSecret)
+	if err != nil || len(secret) != media.SecretSize {
+		t.Fatal("missing automatic session secret")
+	}
+	defer clear(secret)
 	crypt, err := media.NewSecureSession(secret, request.Session)
 	if err != nil {
 		t.Fatal(err)

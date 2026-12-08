@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,8 +14,8 @@ import (
 )
 
 // ViewHandler is called on a bounded worker tied to the control connection.
-// It must never approve without explicit local consent and a visible Stop UI.
-// Return on cancellation even if a native consent prompt is still visible.
+// Paired devices may automatically accept authenticated view requests.
+// Keep a visible Stop UI and return on cancellation.
 type ViewHandler func(context.Context, ViewRequest)
 
 type ViewRequest struct {
@@ -24,6 +25,17 @@ type ViewRequest struct {
 }
 
 func (r ViewRequest) Secure() bool { return r.offer.Secure }
+
+// AutomaticSecret returns the fresh server-provisioned session key material.
+// It is never persisted or displayed; the trusted self-hosted server knows it.
+func (r ViewRequest) AutomaticSecret() ([]byte, error) {
+	secret, err := base64.RawURLEncoding.Strict().DecodeString(r.offer.SessionSecret)
+	if err != nil || !r.offer.Secure || len(secret) != media.SecretSize || base64.RawURLEncoding.EncodeToString(secret) != r.offer.SessionSecret {
+		clear(secret)
+		return nil, errors.New("automatic media unavailable")
+	}
+	return secret, nil
+}
 
 func (r ViewRequest) call(ctx context.Context, path string) (*http.Response, error) {
 	if !r.state.Valid() || (!r.offer.Secure && !media.IsolatedOrigin(r.state.Origin)) || !token(r.offer.Session, 32) || !token(r.offer.ConnectionKey, 32) || r.client == nil {
@@ -48,7 +60,7 @@ func (r ViewRequest) call(ctx context.Context, path string) (*http.Response, err
 	return res, nil
 }
 
-// Approve is deliberately a separate action from receiving the offer.
+// Approve binds the one-use attachment to the current enrolled connection.
 func (r ViewRequest) Approve(ctx context.Context) (MediaGrant, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

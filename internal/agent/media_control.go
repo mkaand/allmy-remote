@@ -23,6 +23,8 @@ type ViewRequest struct {
 	client *http.Client
 }
 
+func (r ViewRequest) Secure() bool { return r.offer.Secure }
+
 func (r ViewRequest) call(ctx context.Context, path string) (*http.Response, error) {
 	if !r.state.Valid() || !media.IsolatedOrigin(r.state.Origin) || !token(r.offer.Session, 32) || !token(r.offer.ConnectionKey, 32) || r.client == nil {
 		return nil, errors.New("invalid view request")

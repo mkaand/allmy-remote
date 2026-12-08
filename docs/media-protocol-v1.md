@@ -60,3 +60,8 @@ Registry lock serializes login replacement/logout, revoke, control admission and
 ## Sprint 3A.4 viewer
 
 The browser enables Desktop only for a currently online device advertising media_available. One requested/active view per dashboard, only at loopback HTTPS. Poll authenticated status until the single viewer ticket, send bounded first JSON over WSS, and accept only binary frames with the v1 header, increasing nonzero sequence, exact length, 1280x720/1 MiB limits and one baseline JPEG scan with bounded matching SOF geometry. Decode at most one frame at a time; a concurrent/unexpected/malformed frame terminates. Draw to the active card canvas, then send the 12-byte ACK. Expand uses the same canvas. Clear the canvas and revoke the object URL on end, Stop, logout/unmount, offline, hidden/pagehide or socket failure. No media in localStorage/cache or idle thumbnails. Browser/WebSocket/TLS internal buffers and compositor copies are outside the application bound; no secure erase or E2EE claim. Isolated handler CSP alone permits blob images and same-origin WSS; normal Run never enables media routes. An aborted request before receipt of its session ID relies on server request expiry. Static content does not require periodic frame delivery.
+
+
+## Sprint 3A.5b
+
+The native Windows view and web viewer require the separate [encrypted v2 contract](media-protocol-v2.md). v1 is retained for isolated regression fixtures only. Normal production media remains disabled.

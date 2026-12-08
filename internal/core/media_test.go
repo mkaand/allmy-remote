@@ -140,14 +140,14 @@ func (f *mediaFixture) viewer(t *testing.T, ctx context.Context, session, ticket
 			"Origin": {f.server.URL},
 			"Cookie": {f.cookie.Name + "=" + f.cookie.Value},
 		},
-		Subprotocols:    []string{media.Protocol},
+		Subprotocols:    []string{media.SecureProtocol},
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
 		t.Fatal("viewer connection failed")
 	}
 	t.Cleanup(func() { _ = c.CloseNow() })
-	c.SetReadLimit(media.MaxMessageSize)
+	c.SetReadLimit(media.SecureMaxMessageSize)
 	data, _ := json.Marshal(map[string]string{"session": session, "ticket": ticket})
 	if err := c.Write(ctx, websocket.MessageText, data); err != nil {
 		t.Fatal("viewer attachment failed")
@@ -157,6 +157,7 @@ func (f *mediaFixture) viewer(t *testing.T, ctx context.Context, session, ticket
 
 func TestAuthenticatedMediaLifecycle(t *testing.T) {
 	f := newMediaFixture(t)
+	secret := bytes.Repeat([]byte{7}, media.SecretSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	online, offered, approved, captured, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -173,6 +174,10 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 				}
 			}
 		}, nil, func(control context.Context, request agent.ViewRequest) {
+			if !request.Secure() {
+				result <- media.ErrDenied
+				return
+			}
 			close(offered)
 			select {
 			case <-consent:
@@ -185,7 +190,7 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 				return
 			}
 			close(approved)
-			err = agent.RunMediaSender(control, f.state, grant, f.server.Client(), func() bool { return true }, func(source context.Context, consume func(capture.Frame) error) error {
+			err = agent.RunSecureMediaSender(control, f.state, grant, f.server.Client(), func() bool { return true }, func(source context.Context, consume func(capture.Frame) error) error {
 				close(captured)
 				defer close(stopped)
 				if err := consume(capture.Frame{Width: 32, Height: 16, Pixels: make([]byte, 32*16*4)}); err != nil {
@@ -193,7 +198,7 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 				}
 				<-source.Done()
 				return source.Err()
-			})
+			}, secret)
 			result <- err
 		})
 	}()
@@ -201,7 +206,7 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 	var request struct {
 		Session string `json:"session"`
 	}
-	device := map[string]string{"device": f.state.ID}
+	device := map[string]any{"device": f.state.ID, "secure": true}
 	f.postWith(t, "/api/v1/media/request", device, 403, nil, nil, f.server.URL, "", "")
 	f.postWith(t, "/api/v1/media/request", device, 403, nil, f.cookie, "https://wrong.example", "", "")
 	f.post(t, "/api/v1/media/request", device, 201, &request)
@@ -240,11 +245,25 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 	readCtx, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
 	viewer := f.viewer(t, readCtx, request.Session, ticket)
+	crypt, err := media.NewSecureSession(secret, request.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer crypt.Close()
+	select {
+	case <-captured:
+		t.Fatal("capture before viewer proof")
+	default:
+	}
+	proof := crypt.ViewerProof()
+	if err := viewer.Write(readCtx, websocket.MessageBinary, proof[:]); err != nil {
+		t.Fatal(err)
+	}
 	kind, data, err := viewer.Read(readCtx)
 	if err != nil || kind != websocket.MessageBinary {
 		t.Fatal("no authenticated media frame")
 	}
-	h, payload, err := media.ParseFrame(data)
+	h, payload, err := crypt.Open(nil, data)
 	if err != nil || h.Sequence != 1 || h.Width != 32 || h.Height != 16 {
 		t.Fatal("invalid authenticated frame")
 	}

@@ -8,7 +8,7 @@ import { createServer as createHTTPS } from "node:https";
 import { request as requestHTTP } from "node:http";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, hkdfSync, createCipheriv } from "node:crypto";
 import { chromium, webkit } from "playwright";
 
 for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]) {
@@ -23,6 +23,10 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
   let server, browser, proxy;
   let viewerFixture = false, wireFrame, viewerAcks = 0, viewerStops = 0;
   const mediaSession = "A".repeat(43), mediaTicket = "B".repeat(43);
+  const secret = Buffer.alloc(16, 7), mediaCode = secret.toString("base64url");
+  const derive = info => Buffer.from(hkdfSync("sha256", secret, Buffer.from(mediaSession), info, 32));
+  const frameKey = derive("allmy.media.v2/frame/aes-256-gcm");
+  const proof = createHmac("sha256", derive("allmy.media.v2/viewer/hmac-sha256")).update("allmy.media.v2/viewer-ready/" + mediaSession).digest();
   const upgraded = new Set();
   try {
     const init = spawn(binary, ["init-admin"], { env, stdio: ["pipe", "ignore", "ignore"] });
@@ -55,14 +59,14 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     // native sender/Hub transfer are tested separately by Go integration CI.
     proxy.on("upgrade", (req, socket, head) => {
       if (!viewerFixture || req.url !== "/api/v1/media/viewer" ||
-          req.headers.origin !== origin || req.headers["sec-websocket-protocol"] !== "allmy.media.v1" ||
+          req.headers.origin !== origin || req.headers["sec-websocket-protocol"] !== "allmy.media.v2" ||
           typeof req.headers["sec-websocket-key"] !== "string") { socket.destroy(); return; }
       upgraded.add(socket);
       socket.on("close", () => upgraded.delete(socket));
       socket.on("error", () => socket.destroy());
       const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: allmy.media.v1\r\n\r\n");
-      let pending = Buffer.alloc(0), attached = false;
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: allmy.media.v2\r\n\r\n");
+      let pending = Buffer.alloc(0), attached = false, authenticated = false;
       const consume = chunk => {
         pending = Buffer.concat([pending, chunk]);
         if (pending.length > 4096) { socket.destroy(); return; }
@@ -79,12 +83,14 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
             try { value = JSON.parse(data.toString()); } catch { socket.destroy(); return; }
             if (value.session !== mediaSession || value.ticket !== mediaTicket) { socket.destroy(); return; }
             attached = true;
+          } else if (attached && !authenticated && opcode === 2 && data.equals(proof)) {
+            authenticated = true;
             const length = wireFrame.length;
             if (length > 65535) { socket.destroy(); return; }
             const header = Buffer.alloc(4);
             header[0] = 0x82; header[1] = 126; header.writeUInt16BE(length,2);
             socket.write(Buffer.concat([header, wireFrame]));
-          } else if (attached && opcode === 2 && data.length === 12 && data.subarray(0,4).equals(Buffer.from([65,77,1,1])) && data.readBigUInt64BE(4) === 1n) {
+          } else if (authenticated && opcode === 2 && data.length === 12 && data.subarray(0,4).equals(Buffer.from([65,77,1,1])) && data.readBigUInt64BE(4) === 1n) {
             viewerAcks++;
           } else { socket.destroy(); return; }
         }
@@ -292,9 +298,13 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     }), "base64");
     const makeFrame = width => {
       const header = Buffer.alloc(20);
-      header.set([65,77,1,0]); header.writeBigUInt64BE(1n,4);
+      header.set([65,77,2,0]); header.writeBigUInt64BE(1n,4);
       header.writeUInt16BE(width,12); header.writeUInt16BE(16,14); header.writeUInt32BE(jpeg.length,16);
-      return Buffer.concat([header,jpeg]);
+      const nonce = Buffer.alloc(12);
+      nonce.writeBigUInt64BE(1n,4);
+      const cipher = createCipheriv("aes-256-gcm", frameKey, nonce);
+      cipher.setAAD(header);
+      return Buffer.concat([header,cipher.update(jpeg),cipher.final(),cipher.getAuthTag()]);
     };
     wireFrame = makeFrame(32);
     await page.route("**/api/v1/devices", async route => {
@@ -302,7 +312,11 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       const devices = await response.json();
       await route.fulfill({response,json:devices.map(d=>({...d,status:"online",media_available:true}))});
     });
-    await page.route("**/api/v1/media/request", route=>route.fulfill({status:201,json:{session:mediaSession}}));
+    await page.route("**/api/v1/media/request", route=>{
+      assert.equal(route.request().postDataJSON().secure, true);
+      assert.ok(!route.request().postData().includes(mediaCode));
+      return route.fulfill({status:201,json:{session:mediaSession}});
+    });
     await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
     await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
     await page.reload();
@@ -310,7 +324,9 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await card.getByRole("button", {name:"Desktop"}).waitFor();
     assert.equal(await card.locator("canvas").count(),0,"idle preview must not allocate a canvas");
     await card.getByRole("button", {name:"Desktop"}).click();
-    await card.getByText("Live · View only", {exact:true}).waitFor();
+    await card.getByLabel("One-time view code").fill(mediaCode);
+    await card.getByRole("button", {name:"Verify code"}).click();
+    await card.getByText("Live · Encrypted view only", {exact:true}).waitFor();
     await page.waitForFunction(()=>document.querySelector("canvas")?.width===32);
     await page.setViewportSize({width:834,height:1194});
     assert.equal(await card.locator("canvas").count(),1,"tablet resize must retain one canvas");
@@ -326,10 +342,21 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
     wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
     await card.getByRole("button",{name:"Desktop"}).click();
+    await card.getByLabel("One-time view code").fill(mediaCode);
+    await card.getByRole("button", {name:"Verify code"}).click();
     for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerStops,2,"malformed frame must stop viewer");
     assert.equal(viewerAcks,1,"malformed frame must not be acknowledged");
     await card.locator("canvas").waitFor({state:"detached"});
+    wireFrame = makeFrame(32);
+    wireFrame[wireFrame.length-1] ^= 1; // authentication tag corruption
+    await card.getByRole("button",{name:"Desktop"}).click();
+    await card.getByLabel("One-time view code").fill(mediaCode);
+    await card.getByRole("button", {name:"Verify code"}).click();
+    await card.locator("canvas").waitFor({state:"detached"});
+    for (let i=0;i<100 && viewerStops!==3;i++) await new Promise(r=>setTimeout(r,20));
+    assert.equal(viewerStops,3,"tampered ciphertext must stop viewer");
+    assert.equal(viewerAcks,1,"tampered ciphertext must not be acknowledged");
     await page.unroute("**/api/v1/media/request");
     await page.unroute("**/api/v1/media/status");
     await page.unroute("**/api/v1/media/stop");

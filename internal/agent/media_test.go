@@ -213,7 +213,9 @@ func TestMediaSenderRejectsInvalidStart(t *testing.T) {
 func TestSecureSenderRejectsWrongProof(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{media.SecureProtocol}})
-		if err != nil { return }
+		if err != nil {
+			return
+		}
 		defer conn.CloseNow()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -229,5 +231,7 @@ func TestSecureSenderRejectsWrongProof(t *testing.T) {
 		called = true
 		return nil
 	}, bytes.Repeat([]byte{7}, media.SecretSize))
-	if err == nil || called { t.Fatal("invalid viewer proof allowed capture") }
+	if err == nil || called {
+		t.Fatal("invalid viewer proof allowed capture")
+	}
 }

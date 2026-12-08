@@ -273,7 +273,7 @@ type mediaInput struct {
 func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Device string `json:"device"`
-		Secure bool `json:"secure,omitempty"`
+		Secure bool   `json:"secure,omitempty"`
 	}
 	if !decodeRequest(w, r, &input) {
 		return
@@ -295,7 +295,9 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		m.validLocked(r.Context(), id, rec)
 	}
 	request := m.hub.Request
-	if input.Secure { request = m.hub.RequestSecure }
+	if input.Secure {
+		request = m.hub.RequestSecure
+	}
 	s, err := request(media.Binding{Operator: loginID(hash), Device: input.Device, Generation: c.generation})
 	if err != nil {
 		status(w, 409, "media_unavailable")
@@ -413,7 +415,9 @@ func (m *mediaCoordinator) attachAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	protocol := media.Protocol
-	if rec.secure { protocol = media.SecureProtocol }
+	if rec.secure {
+		protocol = media.SecureProtocol
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return

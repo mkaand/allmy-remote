@@ -79,7 +79,9 @@ func (u *nativeUI) requestRemoteView(parent context.Context, approve func(contex
 		return
 	}
 	secret, err := media.NewMediaSecret()
-	if err != nil { return }
+	if err != nil {
+		return
+	}
 	state := u.state
 	u.openRemotePreview(parent, media.MediaCode(secret), func(ctx context.Context, allowed func() bool) error {
 		defer clear(secret[:])
@@ -92,5 +94,7 @@ func (u *nativeUI) requestRemoteView(parent context.Context, approve func(contex
 		}
 		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, capture.RunPrimary, secret[:])
 	})
-	if u.preview == nil || u.preview.remote == nil { clear(secret[:]) }
+	if u.preview == nil || u.preview.remote == nil {
+		clear(secret[:])
+	}
 }

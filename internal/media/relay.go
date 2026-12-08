@@ -132,14 +132,20 @@ func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSi
 	n := headerSize
 	if headerSize == HeaderSize {
 		parse := ParseHeader
-		if secure { parse = ParseSecureHeader }
+		if secure {
+			parse = ParseSecureHeader
+		}
 		h, err := parse(buf[:HeaderSize])
 		if err != nil {
 			return 0, err
 		}
 		n += int(h.Length)
-		if secure { n += TagSize }
-		if n > len(buf) { return 0, ErrFrame }
+		if secure {
+			n += TagSize
+		}
+		if n > len(buf) {
+			return 0, ErrFrame
+		}
 		if _, err := io.ReadFull(reader, buf[HeaderSize:n]); err != nil {
 			return 0, err
 		}
@@ -166,7 +172,9 @@ func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue, secure
 			return
 		}
 		parse := ParseFrame
-		if secure { parse = ParseSecureFrame }
+		if secure {
+			parse = ParseSecureFrame
+		}
 		h, _, err := parse(buf[:n])
 		if err != nil || !sequence.Accept(h.Sequence) {
 			return
@@ -255,7 +263,9 @@ func runPair(parent context.Context, agent, viewer *websocket.Conn, secure bool)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	size := MaxMessageSize
-	if secure { size = SecureMaxMessageSize }
+	if secure {
+		size = SecureMaxMessageSize
+	}
 	agent.SetReadLimit(int64(size))
 	viewer.SetReadLimit(AckSize)
 	q := newFrameQueueSize(size)

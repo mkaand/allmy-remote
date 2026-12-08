@@ -206,7 +206,7 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
       codeInput.current.value = "";
       submitCode.current(code);
     }}>
-      <label>One-time view code<input ref={codeInput} type="password" autoComplete="off" spellCheck={false} maxLength={22} required pattern="[A-Za-z0-9_-]{22}" /></label>
+      <label>One-time view code<input ref={codeInput} type="password" autoComplete="off" spellCheck={false} maxLength={22} required minLength={22} /></label>
       <button type="submit">Verify code</button>
     </form>}
     <div className="actions">

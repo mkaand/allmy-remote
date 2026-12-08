@@ -174,7 +174,10 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 				}
 			}
 		}, nil, func(control context.Context, request agent.ViewRequest) {
-			if !request.Secure() { result <- media.ErrDenied; return }
+			if !request.Secure() {
+				result <- media.ErrDenied
+				return
+			}
 			close(offered)
 			select {
 			case <-consent:
@@ -243,14 +246,19 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 	defer stop()
 	viewer := f.viewer(t, readCtx, request.Session, ticket)
 	crypt, err := media.NewSecureSession(secret, request.Session)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer crypt.Close()
 	select {
-	case <-captured: t.Fatal("capture before viewer proof")
+	case <-captured:
+		t.Fatal("capture before viewer proof")
 	default:
 	}
 	proof := crypt.ViewerProof()
-	if err := viewer.Write(readCtx, websocket.MessageBinary, proof[:]); err != nil { t.Fatal(err) }
+	if err := viewer.Write(readCtx, websocket.MessageBinary, proof[:]); err != nil {
+		t.Fatal(err)
+	}
 	kind, data, err := viewer.Read(readCtx)
 	if err != nil || kind != websocket.MessageBinary {
 		t.Fatal("no authenticated media frame")

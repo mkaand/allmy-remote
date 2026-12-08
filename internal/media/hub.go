@@ -43,7 +43,9 @@ func (h *Hub) RequestSecure(b Binding) (Session, error) {
 }
 
 func (p *pair) protocol() string {
-	if p.secure { return SecureProtocol }
+	if p.secure {
+		return SecureProtocol
+	}
 	return Protocol
 }
 

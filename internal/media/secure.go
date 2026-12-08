@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	SecureProtocol = "allmy.media.v2"
-	SecureVersion = 2
-	SecretSize = 16
-	ProofSize = 32
-	TagSize = 16
+	SecureProtocol       = "allmy.media.v2"
+	SecureVersion        = 2
+	SecretSize           = 16
+	ProofSize            = 32
+	TagSize              = 16
 	SecureMaxMessageSize = MaxMessageSize + TagSize
 )
 
@@ -41,8 +41,8 @@ func MediaCode(secret [SecretSize]byte) string {
 // One session/direction per instance. Close drops cryptographic state and
 // clears accessible proof bytes; runtime and AES schedule erasure is not guaranteed.
 type SecureSession struct {
-	aead cipher.AEAD
-	proof [ProofSize]byte
+	aead     cipher.AEAD
+	proof    [ProofSize]byte
 	sequence Sequence
 }
 

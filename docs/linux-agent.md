@@ -34,6 +34,19 @@ tray host brings the window back. Autostart is off by default; it writes only
 the app-owned current-user XDG desktop entry. An enrolled agent starts
 connecting on an opted-in autostart launch. No root or service is required.
 
+If the default keyring is locked, select **Unlock keyring** to request the
+native Secret Service authentication prompt. If no default collection exists,
+**Set up default keyring** explicitly requests creation via Secret Service;
+an existing enrollment elsewhere blocks creation until the keyring is repaired.
+Cancellation, timeout, an unavailable service or inaccessible/ambiguous stored
+enrollment leaves pairing disabled. Never reset a keyring or use an empty password.
+The CLI reports actionable errors; unlock/setup through the desktop GUI or
+system keyring manager before retrying. Background checks never request unlocking.
+An opted-in autostart may passively retry locked/unavailable storage up to twelve
+times at ten-second intervals (plus operation duration); a later manual unlock
+can resume that same startup intent. Automatic login and screen unlock do not
+guarantee Secret Service access. No credential is stored outside Secret Service.
+
 CI uses GTK3, Ayatana AppIndicator and libsecret development packages on
 Ubuntu 24.04. Target machines need their corresponding runtime libraries;
 no compiler is required. The GUI smoke test runs under Xvfb without reading

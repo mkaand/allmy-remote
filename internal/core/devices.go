@@ -53,6 +53,7 @@ type deviceConnection struct {
 	generation uint64
 	mediaKey   string
 	secureOnly bool
+	automatic  bool
 }
 
 func NewDeviceRegistry(store *Store) *DeviceRegistry {
@@ -553,9 +554,12 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	if platform == "windows" || platform == "linux" {
 		protocols = []string{telemetry.Protocol}
 		if d.media != nil && d.media.localRequest(r) {
-			protocols = []string{media.SecureControlProtocol, telemetry.Protocol}
-			if !d.media.proxied && platform == "windows" {
-				protocols = []string{media.SecureControlProtocol, media.ControlProtocol, telemetry.Protocol}
+			protocols = []string{media.AutomaticControlProtocol, telemetry.Protocol}
+			if !d.media.proxied {
+				protocols = []string{media.AutomaticControlProtocol, media.SecureControlProtocol, telemetry.Protocol}
+				if platform == "windows" {
+					protocols = []string{media.AutomaticControlProtocol, media.SecureControlProtocol, media.ControlProtocol, telemetry.Protocol}
+				}
 			}
 		}
 	}
@@ -565,7 +569,8 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(64 << 10)
-	secureControl := conn.Subprotocol() == media.SecureControlProtocol
+	automatic := conn.Subprotocol() == media.AutomaticControlProtocol
+	secureControl := automatic || conn.Subprotocol() == media.SecureControlProtocol
 	mediaNegotiated := secureControl || conn.Subprotocol() == media.ControlProtocol
 
 	expected := "hello"
@@ -619,6 +624,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		if mediaNegotiated {
 			if entry.generation == 0 {
 				entry.secureOnly = secureControl || platform == "linux"
+				entry.automatic = automatic
 				if !d.media.bindLocked(entry) {
 					d.mu.Unlock()
 					return

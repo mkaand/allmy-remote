@@ -35,13 +35,14 @@ type mediaCoordinator struct {
 }
 
 type mediaRecord struct {
-	session      media.Session
-	login        [32]byte
-	deadline     time.Time
-	delivered    bool
-	viewerTicket string
-	approved     bool
-	secure       bool
+	session       media.Session
+	login         [32]byte
+	deadline      time.Time
+	delivered     bool
+	viewerTicket  string
+	approved      bool
+	secure        bool
+	sessionSecret string
 }
 
 // enableIsolatedMedia must be called before constructing Handler and before
@@ -146,6 +147,7 @@ func ended(s media.Session) bool {
 func (m *mediaCoordinator) stopLocked(id string, rec *mediaRecord) {
 	_ = m.hub.StopViewer(id, rec.session.Binding.Operator)
 	rec.viewerTicket = ""
+	rec.sessionSecret = ""
 	delete(m.records, id)
 }
 
@@ -216,7 +218,9 @@ func (m *mediaCoordinator) offerLocked(id string, c *deviceConnection) *media.Of
 		if rec.session.Binding.Device == id && rec.session.Binding.Generation == c.generation &&
 			!rec.delivered && !rec.approved && m.validLocked(ctx, session, rec) {
 			rec.delivered = true
-			return &media.Offer{Session: session, ConnectionKey: c.mediaKey, Secure: rec.secure}
+			offer := &media.Offer{Session: session, ConnectionKey: c.mediaKey, Secure: rec.secure, SessionSecret: rec.sessionSecret}
+			rec.sessionSecret = ""
+			return offer
 		}
 	}
 	return nil
@@ -341,13 +345,27 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	if input.Secure {
 		request = m.hub.RequestSecure
 	}
+	var code string
+	if c.automatic {
+		secret, err := media.NewMediaSecret()
+		if err != nil {
+			status(w, 503, "media_unavailable")
+			return
+		}
+		code = media.MediaCode(secret)
+		clear(secret[:])
+	}
 	s, err := request(media.Binding{Operator: loginID(hash), Device: input.Device, Generation: c.generation})
 	if err != nil {
 		status(w, 409, "media_unavailable")
 		return
 	}
-	m.records[s.ID] = &mediaRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL), secure: input.Secure}
-	writeJSON(w, 201, map[string]string{"session": s.ID})
+	m.records[s.ID] = &mediaRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL), secure: input.Secure, sessionSecret: code}
+	response := map[string]string{"session": s.ID}
+	if code != "" {
+		response["session_secret"] = code
+	}
+	writeJSON(w, 201, response)
 }
 
 func (m *mediaCoordinator) sessionStatus(w http.ResponseWriter, r *http.Request) {

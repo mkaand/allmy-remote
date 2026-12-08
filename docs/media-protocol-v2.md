@@ -1,5 +1,7 @@
 # Isolated encrypted media v2 — Sprint 3A.5b
 
+Historical protocol fixture: the current paired-device flow uses secure control v3 and server-provisioned session material without a manual code. See [live remote desktop](live-remote-desktop.md).
+
 ## Trust boundary
 
 The native Windows remote-view entry point and web viewer require v2; the

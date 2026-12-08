@@ -325,7 +325,7 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await page.route("**/api/v1/media/request", route=>{
       assert.equal(route.request().postDataJSON().secure, true);
       assert.ok(!route.request().postData().includes(mediaCode));
-      return route.fulfill({status:201,json:{session:mediaSession}});
+      return route.fulfill({status:201,json:{session:mediaSession,session_secret:mediaCode}});
     });
     await page.route("**/api/v1/media/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:mediaTicket}}));
     await page.route("**/api/v1/media/stop", route=>{viewerStops++; return route.fulfill({status:200,json:{status:"ended"}});});
@@ -334,9 +334,8 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await card.getByRole("button", {name:"Desktop"}).waitFor();
     assert.equal(await card.locator("canvas").count(),0,"idle preview must not allocate a canvas");
     await card.getByRole("button", {name:"Desktop"}).click();
-    await card.getByLabel("One-time view code").fill(mediaCode);
-    await card.getByRole("button", {name:"Verify code"}).click();
     await card.getByText("Live · Encrypted view only", {exact:true}).waitFor();
+    assert.equal(await card.getByRole("textbox", {name:"One-time view code"}).count(), 0, "no manual session code");
     await page.waitForFunction(()=>document.querySelector("canvas")?.width===32);
     await page.setViewportSize({width:834,height:1194});
     assert.equal(await card.locator("canvas").count(),1,"tablet resize must retain one canvas");
@@ -357,8 +356,6 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
     wireFrame = makeFrame(33); // header/JPEG geometry mismatch must fail before decode
     await card.getByRole("button",{name:"Desktop"}).click();
-    await card.getByLabel("One-time view code").fill(mediaCode);
-    await card.getByRole("button", {name:"Verify code"}).click();
     for (let i=0;i<100 && viewerStops!==2;i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerStops,2,"malformed frame must stop viewer");
     assert.equal(viewerAcks,1,"malformed frame must not be acknowledged");
@@ -366,8 +363,6 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     wireFrame = makeFrame(32);
     wireFrame[wireFrame.length-1] ^= 1; // authentication tag corruption
     await card.getByRole("button",{name:"Desktop"}).click();
-    await card.getByLabel("One-time view code").fill(mediaCode);
-    await card.getByRole("button", {name:"Verify code"}).click();
     await card.locator("canvas").waitFor({state:"detached"});
     for (let i=0;i<100 && viewerStops!==3;i++) await new Promise(r=>setTimeout(r,20));
     assert.equal(viewerStops,3,"tampered ciphertext must stop viewer");

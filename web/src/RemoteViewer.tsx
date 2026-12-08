@@ -160,9 +160,9 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
       } catch { if (!stopped) stop(); }
     }
     async function begin() {
-      // The backend also enforces isolated TLS; this is only an additional
-      // UI gate, not an authorization decision.
-      if (location.protocol !== "https:" || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) || document.visibilityState !== "visible") { stop(); return; }
+      // The backend enforces the trusted HTTPS boundary; this is only an
+      // additional UI gate, not an authorization decision.
+      if (location.protocol !== "https:" || document.visibilityState !== "visible") { stop(); return; }
       try {
         const result = await api.mediaRequest(device, ctrl.signal);
         if (!TOKEN.test(result.session)) { stop(); return; }

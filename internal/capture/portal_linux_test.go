@@ -22,7 +22,7 @@ func TestPortalNativeFrameBounds(t *testing.T) {
 		{"width", 3841, 1, 15364, 0, 15364, 15364, false},
 		{"height", 1, 2161, 4, 0, 8644, 8644, false},
 		{"pitch", 2, 2, 65537, 0, 65545, 65545, false},
-		{"mapped", 2, 2, 8, 0, 16, 2160*65536 + 1, false},
+		{"mapped", 2, 2, 8, 0, 16, 64*1024*1024 + 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := nativePortalFrameValid(tc.w, tc.h, tc.stride, tc.offset, tc.size, tc.total); got != tc.ok {

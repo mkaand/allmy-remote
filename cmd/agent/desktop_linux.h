@@ -8,11 +8,12 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_APPROVE, ACTION_REMOTE_STOP };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
+static GtkWidget *remote_window, *remote_label, *remote_code, *remote_approve, *remote_stop;
 static AppIndicator *indicator;
 static GSettings *system_settings;
 static GQueue actions = G_QUEUE_INIT;
@@ -109,7 +110,7 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     logo = gtk_image_new_from_pixbuf(light_logo);
     gtk_box_pack_start(GTK_BOX(box), logo, FALSE, FALSE, 8);
     if (!light_logo) add_label(box, "AllMy Remote");
-    add_label(box, "Linux native agent  ·  Presence only");
+    add_label(box, "Linux native agent");
     status = gtk_label_new("Loading protected enrollment…");
     gtk_label_set_xalign(GTK_LABEL(status), 0.0);
     gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
@@ -246,7 +247,71 @@ static int desktop_next_action(void) {
 }
 static void desktop_wait(void) { g_main_context_iteration(NULL, TRUE); }
 static void desktop_wake(void) { g_main_context_wakeup(g_main_context_default()); }
+// This independent window stays visible throughout consent and sharing.
+// Wayland compositors may ignore keep-above; native portal sharing indicators
+// remain authoritative as well. Hiding, minimizing or closing is a Stop.
+static gboolean remote_delete(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    (void)widget; (void)event; (void)data;
+    queue_action(ACTION_REMOTE_STOP);
+    return TRUE;
+}
+static gboolean remote_state(GtkWidget *widget, GdkEventWindowState *event, gpointer data) {
+    (void)widget; (void)data;
+    if (remote_window && (event->new_window_state & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN)))
+        queue_action(ACTION_REMOTE_STOP);
+    return FALSE;
+}
+static void remote_unmap(GtkWidget *widget, gpointer data) {
+    (void)widget; (void)data;
+    if (remote_window) queue_action(ACTION_REMOTE_STOP);
+}
+static int desktop_remote_open(const char *code) {
+    if (remote_window) return 0;
+    remote_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - view request");
+    gtk_window_set_keep_above(GTK_WINDOW(remote_window), TRUE);
+    gtk_window_set_resizable(GTK_WINDOW(remote_window), FALSE);
+    gtk_window_set_deletable(GTK_WINDOW(remote_window), TRUE);
+    g_signal_connect(remote_window, "delete-event", G_CALLBACK(remote_delete), NULL);
+    g_signal_connect(remote_window, "window-state-event", G_CALLBACK(remote_state), NULL);
+    g_signal_connect(remote_window, "unmap", G_CALLBACK(remote_unmap), NULL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 20);
+    gtk_container_add(GTK_CONTAINER(remote_window), box);
+    remote_label = gtk_label_new("An authenticated operator requests a view-only session.\nShare the code only with the intended viewer.\nSelect one monitor in the system dialog after approval.");
+    gtk_label_set_line_wrap(GTK_LABEL(remote_label), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), remote_label, FALSE, FALSE, 0);
+    remote_code = gtk_label_new(code);
+    gtk_box_pack_start(GTK_BOX(box), remote_code, FALSE, FALSE, 0);
+    remote_approve = add_button(box, "Approve view", ACTION_REMOTE_APPROVE);
+    remote_stop = add_button(box, "Deny", ACTION_REMOTE_STOP);
+    gtk_widget_set_can_default(remote_stop, TRUE);
+    gtk_widget_grab_default(remote_stop);
+    gtk_widget_show_all(remote_window);
+    gtk_widget_grab_focus(remote_stop);
+    gtk_window_present(GTK_WINDOW(remote_window));
+    return gtk_widget_get_mapped(remote_window);
+}
+static int desktop_remote_accept(void) {
+    if (!remote_window || !gtk_widget_get_mapped(remote_window)) return 0;
+    gtk_label_set_text(GTK_LABEL(remote_code), "");
+    gtk_label_set_text(GTK_LABEL(remote_label), "Remote view authorized. Waiting for viewer proof / system screen selection.\nStop to end screen sharing at any time.");
+    gtk_widget_hide(remote_approve);
+    gtk_button_set_label(GTK_BUTTON(remote_stop), "Stop sharing");
+    gtk_window_set_title(GTK_WINDOW(remote_window), "AllMy Remote - STOP sharing");
+    gtk_widget_grab_focus(remote_stop);
+    return 1;
+}
+static void desktop_remote_close(void) {
+    if (!remote_window) return;
+    GtkWidget *old = remote_window;
+    remote_window = NULL;
+    gtk_label_set_text(GTK_LABEL(remote_code), "");
+    gtk_widget_destroy(old);
+    remote_label = remote_code = remote_approve = remote_stop = NULL;
+}
 static void desktop_destroy(void) {
+    desktop_remote_close();
     if (watcher_id) { g_bus_unwatch_name(watcher_id); watcher_id = 0; }
     if (indicator) {
         g_signal_handlers_disconnect_by_func(indicator, indicator_connection, NULL);

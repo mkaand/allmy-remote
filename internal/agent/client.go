@@ -165,8 +165,12 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 			}
 		}})
 	}
-	if handle != nil && media.IsolatedOrigin(s.Origin) {
-		protocols = append([]string{media.ControlProtocol}, protocols...)
+	if handle != nil {
+		mediaProtocols := []string{media.SecureControlProtocol}
+		if media.IsolatedOrigin(s.Origin) {
+			mediaProtocols = append(mediaProtocols, media.ControlProtocol)
+		}
+		protocols = append(mediaProtocols, protocols...)
 	}
 	conn, response, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(s.Origin, "https")+"/api/v1/device/channel", &websocket.DialOptions{
 		HTTPClient: client(base), HTTPHeader: headers, Subprotocols: protocols,
@@ -184,7 +188,8 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 		return err
 	}
 	online()
-	mediaNegotiated := handle != nil && media.IsolatedOrigin(s.Origin) && conn.Subprotocol() == media.ControlProtocol
+	secureControl := conn.Subprotocol() == media.SecureControlProtocol
+	mediaNegotiated := handle != nil && (secureControl || (media.IsolatedOrigin(s.Origin) && conn.Subprotocol() == media.ControlProtocol))
 	negotiated := collect != nil && (conn.Subprotocol() == telemetry.Protocol || mediaNegotiated)
 	controlCtx, cancelControl := context.WithCancel(ctx)
 	var remoteWorkers sync.WaitGroup
@@ -215,6 +220,9 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 				return err
 			}
 			if offer != nil {
+				if secureControl && !offer.Secure {
+					return errors.New("plaintext media offer denied")
+				}
 				select {
 				case busy <- struct{}{}:
 					request := ViewRequest{state: s, offer: *offer, client: base}
@@ -257,8 +265,8 @@ func waitRetry(ctx context.Context, wait time.Duration) bool {
 	}
 }
 
-// RunWithMedia preserves the legacy heartbeat protocol unless an isolated
-// loopback TLS peer explicitly negotiates media offers. The callback must
+// RunWithMedia preserves the legacy heartbeat protocol unless the HTTPS
+// peer explicitly negotiates media offers. Public origins require v2. The callback must
 // return on control-context cancellation, including while consent is pending.
 func RunWithMedia(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, handle ViewHandler) error {
 	return runWithRetryMedia(ctx, s, base, report, collect, waitRetry, handle)

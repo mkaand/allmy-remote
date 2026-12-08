@@ -43,7 +43,7 @@ func RunSecureMediaSender(ctx context.Context, state State, grant MediaGrant, ba
 }
 
 func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *http.Client, allowed func() bool, source CaptureSource, secure *media.SecureSession) error {
-	if !state.Valid() || !media.IsolatedOrigin(state.Origin) || !token(grant.Session, 32) || !token(grant.Ticket, 32) || base == nil || allowed == nil || source == nil || ctx.Err() != nil || !allowed() {
+	if !state.Valid() || (secure == nil && !media.IsolatedOrigin(state.Origin)) || !token(grant.Session, 32) || !token(grant.Ticket, 32) || base == nil || allowed == nil || source == nil || ctx.Err() != nil || !allowed() {
 		return errors.New("media session unavailable")
 	}
 	protocol := media.Protocol

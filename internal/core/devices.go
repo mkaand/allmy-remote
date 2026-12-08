@@ -52,6 +52,7 @@ type deviceConnection struct {
 	externalIP string
 	generation uint64
 	mediaKey   string
+	secureOnly bool
 }
 
 func NewDeviceRegistry(store *Store) *DeviceRegistry {
@@ -546,8 +547,11 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	var protocols []string
 	if platform == "windows" || platform == "linux" {
 		protocols = []string{telemetry.Protocol}
-		if platform == "windows" && d.media != nil && d.media.localRequest(r) {
-			protocols = []string{media.ControlProtocol, telemetry.Protocol}
+		if d.media != nil && d.media.localRequest(r) {
+			protocols = []string{media.SecureControlProtocol, telemetry.Protocol}
+			if !d.media.proxied && platform == "windows" {
+				protocols = []string{media.SecureControlProtocol, media.ControlProtocol, telemetry.Protocol}
+			}
 		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: protocols})
@@ -556,7 +560,8 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(64 << 10)
-	mediaNegotiated := conn.Subprotocol() == media.ControlProtocol
+	secureControl := conn.Subprotocol() == media.SecureControlProtocol
+	mediaNegotiated := secureControl || conn.Subprotocol() == media.ControlProtocol
 
 	expected := "hello"
 	var previous time.Time
@@ -608,6 +613,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		var offer *media.Offer
 		if mediaNegotiated {
 			if entry.generation == 0 {
+				entry.secureOnly = secureControl || platform == "linux"
 				if !d.media.bindLocked(entry) {
 					d.mu.Unlock()
 					return

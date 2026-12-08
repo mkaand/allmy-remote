@@ -16,6 +16,36 @@ import (
 	"unsafe"
 )
 
+// PortalAvailable checks the native portal and active local graphical login
+// without creating a capture session or requesting permission.
+func PortalAvailable(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	p := C.am_portal_new()
+	if p == nil {
+		return false
+	}
+	defer C.am_portal_free(p)
+	done := make(chan struct{})
+	cancelled := make(chan struct{})
+	go func() {
+		defer close(cancelled)
+		select {
+		case <-ctx.Done():
+			C.am_portal_cancel(p)
+		case <-done:
+		}
+	}()
+	defer func() {
+		close(done)
+		<-cancelled
+	}()
+	return C.am_portal_probe(p) != 0 && ctx.Err() == nil
+}
+
 // RunPortal consumes one monitor explicitly selected through the desktop
 // portal. Call only after local consent and authenticated viewer proof.
 // The caller must additionally cancel on loss of its visible Stop control.

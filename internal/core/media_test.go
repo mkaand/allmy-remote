@@ -156,7 +156,26 @@ func (f *mediaFixture) viewer(t *testing.T, ctx context.Context, session, ticket
 }
 
 func TestAuthenticatedMediaLifecycle(t *testing.T) {
+	for _, platform := range []string{"windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			testAuthenticatedMediaLifecycle(t, platform)
+		})
+	}
+}
+
+func testAuthenticatedMediaLifecycle(t *testing.T, platform string) {
 	f := newMediaFixture(t)
+	if platform == "linux" {
+		var grant struct {
+			Grant string `json:"grant"`
+		}
+		f.post(t, "/api/v1/enrollment/grants", map[string]string{"name": "Synthetic Linux"}, 201, &grant)
+		var err error
+		f.state, err = agent.EnrollPlatform(context.Background(), f.server.URL, grant.Grant, "linux", f.server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	secret := bytes.Repeat([]byte{7}, media.SecretSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -207,6 +226,7 @@ func TestAuthenticatedMediaLifecycle(t *testing.T) {
 		Session string `json:"session"`
 	}
 	device := map[string]any{"device": f.state.ID, "secure": true}
+	f.post(t, "/api/v1/media/request", map[string]any{"device": f.state.ID}, 403, nil)
 	f.postWith(t, "/api/v1/media/request", device, 403, nil, nil, f.server.URL, "", "")
 	f.postWith(t, "/api/v1/media/request", device, 403, nil, f.cookie, "https://wrong.example", "", "")
 	f.post(t, "/api/v1/media/request", device, 201, &request)

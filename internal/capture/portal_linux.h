@@ -15,8 +15,7 @@
 #define AM_PORTAL_PATH "/org/freedesktop/portal/desktop"
 #define AM_CAST "org.freedesktop.portal.ScreenCast"
 #define AM_LOGIN "org.freedesktop.login1"
-#define AM_MAX_BYTES (3840u * 2160u * 4u)
-#define AM_MAX_MAPPED (2160u * 65536u)
+#define AM_MAX_MAPPED (64u * 1024u * 1024u)
 
 typedef struct {
     GMainContext *context;
@@ -52,7 +51,7 @@ static void am_wipe_free(uint8_t *data, size_t size) {
 static int am_frame_valid(uint32_t w, uint32_t h, int32_t stride,
                           uint32_t offset, uint32_t size, uint32_t max_size) {
     if (!w || w > 3840 || !h || h > 2160 ||
-        stride < (int32_t)(w * 4) || stride > 65536 ||
+        stride < (int32_t)(w * 4) || stride > (int32_t)(w * 4 + 4096) ||
         max_size > AM_MAX_MAPPED || offset > max_size ||
         size > max_size - offset) return 0;
     uint64_t required = (uint64_t)(h - 1) * (uint32_t)stride + w * 4u;
@@ -241,8 +240,8 @@ static void am_format(void *data, uint32_t id, const struct spa_pod *param) {
         SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 4),
         SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
-        SPA_PARAM_BUFFERS_size, SPA_POD_CHOICE_RANGE_Int(p->width * p->height * 4, p->width * p->height * 4, AM_MAX_MAPPED),
-        SPA_PARAM_BUFFERS_stride, SPA_POD_CHOICE_RANGE_Int(p->width * 4, p->width * 4, 65536),
+        SPA_PARAM_BUFFERS_size, SPA_POD_CHOICE_RANGE_Int(p->width * p->height * 4, p->width * p->height * 4, (p->width * 4 + 4096) * p->height),
+        SPA_PARAM_BUFFERS_stride, SPA_POD_CHOICE_RANGE_Int(p->width * 4, p->width * 4, p->width * 4 + 4096),
         SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int((1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd)));
     if (!buffers || pw_stream_update_params(p->stream, &buffers, 1) < 0) p->failed = TRUE;
 }
@@ -254,7 +253,7 @@ static void am_process(void *data) {
     struct spa_buffer *buffer = b->buffer;
     gint64 now = g_get_monotonic_time();
     if (!p->failed && p->latest && now - p->last_frame >= 100000) {
-        if (!buffer || buffer->n_datas != 1) p->failed = TRUE;
+        if (!buffer || !buffer->datas || buffer->n_datas != 1) p->failed = TRUE;
         else {
             struct spa_data *d = &buffer->datas[0];
             struct spa_chunk *chunk = d->chunk;
@@ -288,7 +287,11 @@ static const struct pw_stream_events am_stream_events = {
 };
 
 static gboolean am_pipewire(am_portal *p, int fd, uint32_t node) {
-    pw_init(NULL, NULL);
+    static gsize initialized;
+    if (g_once_init_enter(&initialized)) {
+        pw_init(NULL, NULL);
+        g_once_init_leave(&initialized, 1);
+    }
     p->loop = pw_thread_loop_new("allmy-screencast", NULL);
     if (!p->loop) { close(fd); return FALSE; }
     p->pw_context = pw_context_new(pw_thread_loop_get_loop(p->loop), NULL, 0);
@@ -330,7 +333,7 @@ static am_portal *am_portal_new(void) {
 
 static void am_portal_cancel(am_portal *p) { g_cancellable_cancel(p->cancel); }
 
-static int am_portal_open(am_portal *p) {
+static int am_portal_probe(am_portal *p) {
     if (!am_open_login(p)) return 0;
     p->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, p->cancel, NULL);
     if (!p->bus) return 0;
@@ -348,6 +351,22 @@ static int am_portal_open(am_portal *p) {
     g_variant_unref(value);
     g_variant_unref(reply);
     if (!supported) return 0;
+    reply = g_dbus_connection_call_sync(p->bus, AM_PORTAL,
+        AM_PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", AM_CAST, "AvailableSourceTypes"), G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE, 3000, p->cancel, NULL);
+    if (!reply) return 0;
+    g_variant_get(reply, "(v)", &value);
+    supported = g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) &&
+        (g_variant_get_uint32(value) & 1u);
+    g_variant_unref(value);
+    g_variant_unref(reply);
+    return supported && am_login_ok(p);
+}
+
+static int am_portal_open(am_portal *p) {
+    if (!am_portal_probe(p)) return 0;
+    GVariant *reply, *value;
     reply = g_dbus_connection_call_sync(p->bus, "org.freedesktop.DBus",
         "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
         g_variant_new("(s)", AM_PORTAL), G_VARIANT_TYPE("(s)"),

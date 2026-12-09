@@ -13,6 +13,11 @@ static const SecretSchema enrollment_schema = {
     { {"application", SECRET_SCHEMA_ATTRIBUTE_STRING}, {NULL, 0} }
 };
 
+static const SecretSchema restore_schema = {
+    "com.allmy.Remote.ScreenCast", SECRET_SCHEMA_NONE,
+    { {"binding", SECRET_SCHEMA_ATTRIBUTE_STRING}, {NULL, 0} }
+};
+
 enum { KEY_READY, KEY_UNAVAILABLE, KEY_MISSING, KEY_LOCKED, KEY_CANCELLED, KEY_INVALID };
 
 static int error_status(GError *err) {
@@ -151,6 +156,47 @@ static int enrollment_clear(GCancellable *cancel) {
     return 1;
 }
 
+// Load and delete the one-use token under the existing exclusive agent lock.
+static char *restore_take(const char *binding, int *status, GCancellable *cancel) {
+    SecretService *service = open_service(cancel, status);
+    if (!service) return NULL;
+    SecretCollection *collection = default_collection(service, cancel, status);
+    if (collection) g_object_unref(collection);
+    char *value = NULL;
+    if (*status == KEY_READY) {
+        GHashTable *attrs = g_hash_table_new(g_str_hash, g_str_equal);
+        g_hash_table_insert(attrs, "binding", (gpointer)binding);
+        GError *err = NULL;
+        GList *items = secret_service_search_sync(service, &restore_schema, attrs,
+            SECRET_SEARCH_ALL | SECRET_SEARCH_LOAD_SECRETS, cancel, &err);
+        g_hash_table_unref(attrs);
+        if (err) *status = error_status(err);
+        else if (items) {
+            SecretItem *item = SECRET_ITEM(items->data);
+            if (items->next || secret_item_get_locked(item)) *status = KEY_INVALID;
+            else {
+                SecretValue *secret = secret_item_get_secret(item);
+                const char *text = secret ? secret_value_get_text(secret) : NULL;
+                if (text && *text && strlen(text) <= 4096 && g_utf8_validate(text, -1, NULL)) {
+                    if (secret_item_delete_sync(item, cancel, &err)) value = g_strdup(text);
+                    else *status = error_status(err);
+                } else *status = KEY_INVALID;
+                if (secret) secret_value_unref(secret);
+            }
+        }
+        g_list_free_full(items, g_object_unref);
+    }
+    g_object_unref(service);
+    return value;
+}
+static int restore_store(const char *binding, const char *value, GCancellable *cancel) {
+    if (!default_collection_unlocked(cancel)) return 0;
+    GError *err = NULL;
+    gboolean ok = secret_password_store_sync(&restore_schema, SECRET_COLLECTION_DEFAULT,
+        "AllMy Remote screen sharing permission", value, cancel, &err, "binding", binding, NULL);
+    if (err) { g_error_free(err); return 0; }
+    return ok;
+}
 static void release_lookup(char *value) {
     volatile char *p = value;
     size_t size = strlen(value);
@@ -168,6 +214,8 @@ import "C"
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -279,6 +327,49 @@ func clearLinuxEnrollment() error {
 	defer done()
 	if C.enrollment_clear(native) == 0 {
 		return errors.New("cannot remove protected enrollment")
+	}
+	return nil
+}
+
+func restoreBinding(state agent.State) string {
+	sum := sha256.Sum256([]byte("allmy-screen-cast-v1:" + state.Origin + ":" + state.ID + ":" + state.Credential))
+	return hex.EncodeToString(sum[:])
+}
+
+func takeLinuxRestore(ctx context.Context, state agent.State) (string, error) {
+	if !state.Valid() {
+		return "", keyringInvalid
+	}
+	native, done := keyringCancellation(ctx, 3*time.Second)
+	defer done()
+	binding := C.CString(restoreBinding(state))
+	defer C.free(unsafe.Pointer(binding))
+	var status C.int
+	raw := C.restore_take(binding, &status, native)
+	if raw != nil {
+		defer C.release_lookup(raw)
+	}
+	if keyringStatus(status) != keyringReady {
+		return "", keyringStatus(status)
+	}
+	if raw == nil {
+		return "", nil
+	}
+	return C.GoString(raw), nil
+}
+
+func saveLinuxRestore(ctx context.Context, state agent.State, token string) error {
+	if !state.Valid() || len(token) == 0 || len(token) > 4096 {
+		return keyringInvalid
+	}
+	native, done := keyringCancellation(ctx, 3*time.Second)
+	defer done()
+	binding := C.CString(restoreBinding(state))
+	defer C.free(unsafe.Pointer(binding))
+	raw := C.CString(token)
+	defer C.wipe_free(raw, C.size_t(len(token)+1))
+	if C.restore_store(binding, raw, native) == 0 {
+		return errors.New("cannot save protected screen sharing permission")
 	}
 	return nil
 }

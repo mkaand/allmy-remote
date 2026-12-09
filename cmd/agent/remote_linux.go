@@ -66,19 +66,38 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 	}, func(captureCtx context.Context, consume func(capture.Frame) error) error {
 		first := true
 		log.Printf("media ref=%s stage=linux_portal_begin", ref)
-		err := capture.RunPortal(captureCtx, func(frame capture.Frame) error {
+		consumeFrame := func(frame capture.Frame) error {
 			if first {
 				log.Printf("media ref=%s stage=linux_first_frame", ref)
 				first = false
 			}
 			return consume(frame)
-		})
+		}
+		var err error
+		restore, storageErr := takeLinuxRestore(captureCtx, state)
+		if storageErr != nil {
+			log.Printf("media ref=%s stage=linux_restore_unavailable", ref)
+			err = capture.RunPortal(captureCtx, consumeFrame)
+		} else {
+			err = capture.RunPortalPersistent(captureCtx, restore, func(next string) {
+				if saveLinuxRestore(captureCtx, state, next) != nil {
+					log.Printf("media ref=%s stage=linux_restore_save_failed", ref)
+				} else {
+					log.Printf("media ref=%s stage=linux_restore_saved", ref)
+				}
+			}, consumeFrame)
+		}
 		// Native failures are fixed stage names; do not print arbitrary consumer errors.
 		log.Printf("media ref=%s stage=linux_portal_end", ref)
 		return err
 	}, secret)
 	if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 		status = "Connected; remote view failed."
+		var stage *capture.PortalStageError
+		if errors.As(err, &stage) {
+			status = "Connected; " + stage.Error() + "."
+			log.Printf("media ref=%s stage=linux_capture_failed reason=%s", ref, stage.Stage)
+		}
 		// Capture/transport error text is fixed by the native source and sender.
 		// Do not log arbitrary errors, identifiers, or credentials.
 		log.Print("remote view failed; check local session and portal")

@@ -160,8 +160,14 @@ func runLinux() error {
 		fmt.Println("AllMy Remote agent v" + agentVersion + ": presence only. Ctrl+C disconnects.")
 		return agent.RunWithTelemetry(ctx, state, http.DefaultClient, func(message string) { fmt.Println(message) }, telemetry.LinuxCollector())
 	case "unpair":
-		if _, _, err := loadLinuxEnrollmentContext(ctx); err != nil {
+		current, exists, err := loadLinuxEnrollmentContext(ctx)
+		if err != nil {
 			return err
+		}
+		if exists {
+			if _, err := takeLinuxRestore(ctx, current); err != nil {
+				return errors.New("cannot clear protected screen sharing permission")
+			}
 		}
 		if err := setLinuxStartup(false); err != nil {
 			return errors.New("cannot disable local autostart; enrollment not removed")

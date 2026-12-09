@@ -54,3 +54,17 @@ credentials or connecting to a server. Real Zorin tray rendering, keyring
 operations, theme behavior and login autostart require hardware acceptance.
 
 Schema 5 is the current accepted server contract. See [fresh self-hosted installation](self-hosted-installation.md) for a new server; older databases require an explicit reviewed migration.
+
+### Desktop parity and authorized screen selection
+
+The GTK agent displays its build version, groups connection and preferences,
+hides pairing-only controls after enrollment, and starts hidden on opted-in
+autostart when the tray registers. Missing tray or inaccessible protected
+enrollment exposes the window. Closing the window hides it when a tray exists;
+Exit is explicit. ScreenCast v4+ may grant persistent monitor selection after
+the native OS prompt. Single-use tokens are stored in a separate Secret Service
+item bound to the existing enrollment and consumed before reuse. If protected
+storage is unavailable, ordinary interactive OS consent is required. No
+unprotected fallback. The GNOME backend crash and keyring unlock on autologin
+still require device evidence. TPM migration is not implemented: verify
+systemd user-scoped TPM support, permissions, recovery and hardware first.

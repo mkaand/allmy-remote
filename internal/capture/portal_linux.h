@@ -21,7 +21,7 @@ typedef struct {
     GMainContext *context;
     GCancellable *cancel;
     GDBusConnection *bus, *system;
-    gchar *session, *login_session, *owner;
+    gchar *session, *login_session, *owner, *restore_token;
     guint closed_sub, owner_sub;
     gboolean closed;
     const gchar *diagnostic;
@@ -447,7 +447,7 @@ static int am_portal_probe(am_portal *p) {
     return 1;
 }
 
-static int am_portal_open(am_portal *p) {
+static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
     if (!am_portal_probe(p)) return 0;
     p->diagnostic = "screen sharing denied or unavailable";
     GVariant *reply, *value;
@@ -498,7 +498,10 @@ static int am_portal_open(am_portal *p) {
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
     g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(1));
     g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
-    g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(0));
+    g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(persist ? 2 : 0));
+    if (persist && restore && *restore)
+        g_variant_builder_add(&options, "{sv}", "restore_token", g_variant_new_string(restore));
+    g_message("allmy capture portal persist=%d restore_present=%d", persist, restore && *restore);
     results = am_request(p, "SelectSources", token, g_variant_new("(oa{sv})", p->session, &options));
     g_free(token);
     if (!results) return 0;
@@ -522,6 +525,12 @@ static int am_portal_open(am_portal *p) {
         g_variant_unref(props);
     }
     if (streams) g_variant_unref(streams);
+    if (valid && persist) {
+        const gchar *next = NULL;
+        if (g_variant_lookup(results, "restore_token", "&s", &next) && next && *next && strlen(next) <= 4096)
+            p->restore_token = g_strdup(next);
+        g_message("allmy capture portal restore_granted=%d", p->restore_token != NULL);
+    }
     g_variant_unref(results);
     if (!valid || !am_alive(p) || !am_login_ok(p)) return 0;
     p->diagnostic = "OpenPipeWireRemote";
@@ -588,6 +597,7 @@ static void am_portal_free(am_portal *p) {
     g_free(p->session);
     g_free(p->login_session);
     g_free(p->owner);
+    if (p->restore_token) am_wipe_free((uint8_t *)p->restore_token, strlen(p->restore_token));
     am_wipe_free(p->latest, (size_t)p->width * p->height * 4);
     am_wipe_free(p->snapshot, (size_t)p->width * p->height * 4);
     g_object_unref(p->cancel);

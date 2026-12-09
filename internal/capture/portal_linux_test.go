@@ -67,3 +67,14 @@ func TestPortalLoginEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestPersistentPortalRejectsInvalidState(t *testing.T) {
+	for _, restore := range []string{"bad\x00token", string([]byte{0xff})} {
+		if err := RunPortalPersistent(context.Background(), restore, func(string) {}, func(Frame) error { return nil }); err == nil {
+			t.Fatal("invalid restore state accepted")
+		}
+	}
+	if err := RunPortalPersistent(context.Background(), "", nil, func(Frame) error { return nil }); err == nil {
+		t.Fatal("missing persistence callback accepted")
+	}
+}

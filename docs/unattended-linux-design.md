@@ -114,3 +114,27 @@ back to interactive portal consent. A valid native portal grant may still
 require compositor consent; this is not a native capture replacement.
 The systemd unit, installer, provisioning, end-to-end migration and actual
 TPM-backed startup are not yet verified. Keep this PR in draft.
+
+## Draft deployment templates and release packaging
+
+The same-revision Linux artifact now includes allmy-credential-broker as
+a third executable, checked by SHA256SUMS and the cross-platform manifest.
+Windows artifact contents are unchanged. deploy/credentials contains
+systemd socket and service templates for a future administrator-approved
+installation. A static, distinct unprivileged allmy-cred-<uid> account
+is required for each provisioned desktop UID. The socket is created by
+the system manager, mode 0600 owned by the desktop UID; the parent is
+root-controlled and must not be writable by that UID. The service
+receives the decrypted vault-key through LoadCredentialEncrypted and
+does not open TPM devices. StateDirectory is private to the service.
+No unit is installed or started by the build.
+
+Before selecting the broker provider, verify the target systemd 255.4
+synthetic host+tpm2 round trip and real systemd socket activation,
+SO_PEERCRED identity, service isolation, directory ownership, persistence
+and migration/recovery. The reported host credential secret is absent:
+creation of the standard systemd host key requires explicit administrator
+approval, is persistent, and must not be removed as test cleanup.
+Do not auto-fallback to host-only encryption. Keep the previous enrollment
+and permission workflow intact until migration is verified. Do not ship
+the draft as a completed unattended solution.

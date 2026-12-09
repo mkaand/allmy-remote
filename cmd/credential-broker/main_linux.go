@@ -18,6 +18,8 @@ import (
 	"github.com/mkaand/allmy-remote/internal/credentialvault"
 )
 
+var brokerVersion = "development"
+
 var errProvisioning = errors.New("credential broker provisioning invalid")
 
 func configuredUID(value string) (uint32, error) {
@@ -83,6 +85,10 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("v" + brokerVersion)
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "AllMy Remote credential broker unavailable")
 		os.Exit(1)

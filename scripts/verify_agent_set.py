@@ -7,7 +7,7 @@ import sys
 
 PLATFORMS = {
     "windows": ("windows/amd64", ("allmy-agent.exe", "allmy-remote.exe")),
-    "linux": ("linux/amd64", ("allmy-agent", "allmy-remote")),
+    "linux": ("linux/amd64", ("allmy-agent", "allmy-remote", "allmy-credential-broker")),
 }
 
 

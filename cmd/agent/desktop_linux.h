@@ -9,7 +9,7 @@
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
     ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP };
-static GtkWidget *window, *logo, *status, *server_entry, *grant_entry;
+static GtkWidget *window, *logo, *status, *server_entry, *grant_entry, *grant_label;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
@@ -18,7 +18,8 @@ static gboolean remote_active;
 static AppIndicator *indicator;
 static GSettings *system_settings;
 static GQueue actions = G_QUEUE_INIT;
-static guint watcher_id;
+static guint watcher_id, startup_timer;
+static gboolean startup_pending;
 static gboolean watcher_present, indicator_connected, updating, initial_dark;
 static GdkPixbuf *light_logo, *dark_logo;
 
@@ -35,17 +36,31 @@ static void system_theme_changed(GSettings *settings, gchar *key, gpointer data)
 }
 static gboolean close_window(GtkWidget *widget, GdkEvent *event, gpointer data) {
     (void)widget; (void)event; (void)data;
-    queue_action(ACTION_EXIT);
+    queue_action(ACTION_HIDE);
     return TRUE;
 }
 static gboolean tray_ready(void) {
     return watcher_present && indicator_connected;
 }
+static gboolean startup_fallback(gpointer data) {
+    (void)data;
+    startup_timer = 0;
+    startup_pending = FALSE;
+    if (!tray_ready()) {
+        gtk_widget_show(window);
+        gtk_window_present(GTK_WINDOW(window));
+    }
+    return G_SOURCE_REMOVE;
+}
 static void update_tray(void) {
     gboolean ready = tray_ready();
     gtk_widget_set_sensitive(hide_button, ready);
-    if (!ready && !gtk_widget_get_visible(window)) {
-        gtk_widget_show_all(window);
+    if (ready && startup_pending) {
+        startup_pending = FALSE;
+        if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
+    }
+    if (!ready && !startup_pending && !gtk_widget_get_visible(window)) {
+        gtk_widget_show(window);
         gtk_window_present(GTK_WINDOW(window));
     }
 }
@@ -76,10 +91,11 @@ static GtkWidget *add_menu(GtkWidget *menu, const char *label, int action) {
     g_signal_connect(item, "activate", G_CALLBACK(clicked), GINT_TO_POINTER(action));
     return item;
 }
-static void add_label(GtkWidget *box, const char *value) {
+static GtkWidget *add_label(GtkWidget *box, const char *value) {
     GtkWidget *label = gtk_label_new(value);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+    return label;
 }
 static GdkPixbuf *load_logo(const unsigned char *data, size_t size) {
     GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
@@ -96,11 +112,13 @@ static GdkPixbuf *load_logo(const unsigned char *data, size_t size) {
     return scaled;
 }
 static int desktop_init(const unsigned char *light, size_t light_size,
-                        const unsigned char *dark, size_t dark_size) {
+                        const unsigned char *dark, size_t dark_size, int auto_start, const char *version) {
     if (!gtk_init_check(NULL, NULL)) return 0;
+    g_set_application_name("AllMy Remote");
+    startup_pending = auto_start != 0;
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "AllMy Remote");
-    gtk_window_set_default_size(GTK_WINDOW(window), 420, 475);
+    gtk_window_set_default_size(GTK_WINDOW(window), 480, 540);
     gtk_window_set_icon_name(GTK_WINDOW(window), "computer");
     g_signal_connect(window, "delete-event", G_CALLBACK(close_window), NULL);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -111,17 +129,21 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     logo = gtk_image_new_from_pixbuf(light_logo);
     gtk_box_pack_start(GTK_BOX(box), logo, FALSE, FALSE, 8);
     if (!light_logo) add_label(box, "AllMy Remote");
-    add_label(box, "Linux native agent");
+    GtkWidget *subtitle = gtk_label_new("Linux Agent");
+    gtk_box_pack_start(GTK_BOX(box), subtitle, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 4);
+    GtkWidget *device_label = add_label(box, "This Linux device");
+    gtk_style_context_add_class(gtk_widget_get_style_context(device_label), "title");
     status = gtk_label_new("Loading protected enrollment…");
     gtk_label_set_xalign(GTK_LABEL(status), 0.0);
     gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
     gtk_box_pack_start(GTK_BOX(box), status, FALSE, FALSE, 4);
-    add_label(box, "HTTPS server origin");
+    add_label(box, "HTTPS server");
     server_entry = gtk_entry_new();
     gtk_entry_set_max_length(GTK_ENTRY(server_entry), 512);
     gtk_entry_set_placeholder_text(GTK_ENTRY(server_entry), "https://remote.example.com");
     gtk_box_pack_start(GTK_BOX(box), server_entry, FALSE, FALSE, 0);
-    add_label(box, "One-time enrollment grant");
+    grant_label = add_label(box, "One-time enrollment grant");
     grant_entry = gtk_entry_new();
     gtk_entry_set_visibility(GTK_ENTRY(grant_entry), FALSE);
     gtk_entry_set_max_length(GTK_ENTRY(grant_entry), 128);
@@ -133,11 +155,14 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
     connect_button = add_button(row, "Connect", ACTION_CONNECT);
     disconnect_button = add_button(row, "Disconnect", ACTION_DISCONNECT);
-    unpair_button = add_button(row, "Unpair", ACTION_UNPAIR);
+    gtk_box_set_child_packing(GTK_BOX(row), connect_button, TRUE, TRUE, 0, GTK_PACK_START);
+    gtk_box_set_child_packing(GTK_BOX(row), disconnect_button, TRUE, TRUE, 0, GTK_PACK_START);
     gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 5);
+    add_label(box, "Preferences");
     startup = gtk_check_button_new_with_label("Start with Linux (current user)");
     gtk_box_pack_start(GTK_BOX(box), startup, FALSE, FALSE, 0);
     g_signal_connect(startup, "toggled", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_STARTUP));
+    hide_button = add_button(box, "Minimize to tray", ACTION_HIDE);
     add_label(box, "Appearance");
     theme = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(theme), "light", "Light");
@@ -147,8 +172,13 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     g_signal_connect(theme, "changed", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_THEME));
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_pack_start(GTK_BOX(box), footer, FALSE, FALSE, 0);
-    hide_button = add_button(footer, "Hide to tray", ACTION_HIDE);
-    add_button(footer, "Exit", ACTION_EXIT);
+    unpair_button = add_button(footer, "Unpair device", ACTION_UNPAIR);
+    GtkWidget *exit_button = add_button(footer, "Exit", ACTION_EXIT);
+    gtk_box_set_child_packing(GTK_BOX(footer), unpair_button, TRUE, TRUE, 0, GTK_PACK_START);
+    gtk_box_set_child_packing(GTK_BOX(footer), exit_button, TRUE, TRUE, 0, GTK_PACK_START);
+    GtkWidget *version_label = gtk_label_new(version);
+    gtk_style_context_add_class(gtk_widget_get_style_context(version_label), "dim-label");
+    gtk_box_pack_start(GTK_BOX(box), version_label, FALSE, FALSE, 3);
     gtk_widget_set_sensitive(hide_button, FALSE);
 
     g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", &initial_dark, NULL);
@@ -178,7 +208,9 @@ static int desktop_init(const unsigned char *light, size_t light_size,
         watcher_id = g_bus_watch_name(G_BUS_TYPE_SESSION, "org.kde.StatusNotifierWatcher",
             G_BUS_NAME_WATCHER_FLAGS_NONE, watcher_appeared, watcher_vanished, NULL, NULL);
     }
-    gtk_widget_show_all(window);
+    gtk_widget_show_all(box);
+    if (startup_pending) startup_timer = g_timeout_add_seconds(4, startup_fallback, NULL);
+    else gtk_widget_show(window);
     return 1;
 }
 static void desktop_set_status(const char *message) {
@@ -188,6 +220,12 @@ static void desktop_set_keyring_action(const char *label) {
     gtk_button_set_label(GTK_BUTTON(reload_button), label);
 }
 static void desktop_set_state(int ready, int paired, int busy, int connected) {
+    gtk_widget_set_visible(grant_label, ready && !paired);
+    gtk_widget_set_visible(grant_entry, ready && !paired);
+    gtk_widget_set_visible(pair_button, ready && !paired);
+    gtk_widget_set_visible(reload_button, !ready && !busy);
+    gtk_widget_set_visible(connect_button, ready && paired && !connected);
+    gtk_widget_set_visible(disconnect_button, connected);
     gtk_widget_set_sensitive(server_entry, ready && !paired && !busy);
     gtk_widget_set_sensitive(grant_entry, ready && !paired && !busy);
     gtk_widget_set_sensitive(pair_button, ready && !paired && !busy);
@@ -243,7 +281,9 @@ static int desktop_hide(void) {
     return 1;
 }
 static void desktop_show(void) {
-    gtk_widget_show_all(window);
+    startup_pending = FALSE;
+    if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
+    gtk_widget_show(window);
     gtk_window_present(GTK_WINDOW(window));
 }
 static int desktop_next_action(void) {
@@ -270,6 +310,8 @@ static void desktop_remote_close(void) {
 }
 static void desktop_destroy(void) {
     desktop_remote_close();
+    if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
+    startup_pending = FALSE;
     if (watcher_id) { g_bus_unwatch_name(watcher_id); watcher_id = 0; }
     if (indicator) {
         g_signal_handlers_disconnect_by_func(indicator, indicator_connection, NULL);

@@ -12,7 +12,9 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strings"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -62,6 +64,24 @@ func PortalProbe(ctx context.Context) error {
 // The caller must additionally cancel on loss of its visible Stop control.
 // It never falls back to an unrestricted PipeWire connection or X11 capture.
 func RunPortal(ctx context.Context, consume func(Frame) error) error {
+	return runPortal(ctx, "", nil, consume)
+}
+
+// PortalStageError contains a fixed native failure stage, never backend text.
+type PortalStageError struct{ Stage string }
+
+func (e *PortalStageError) Error() string { return "screen sharing failed: " + e.Stage }
+
+// RunPortalPersistent requests OS-authorized persistent monitor selection.
+// The caller consumes the old token and saves only the replacement.
+func RunPortalPersistent(ctx context.Context, restore string, save func(string), consume func(Frame) error) error {
+	if save == nil || len(restore) > 4096 || !utf8.ValidString(restore) || strings.ContainsRune(restore, 0) {
+		return errors.New("invalid portal restore state")
+	}
+	return runPortal(ctx, restore, save, consume)
+}
+
+func runPortal(ctx context.Context, restore string, save func(string), consume func(Frame) error) error {
 	if consume == nil || ctx.Err() != nil {
 		return errors.New("portal capture unavailable")
 	}
@@ -86,14 +106,23 @@ func RunPortal(ctx context.Context, consume func(Frame) error) error {
 		close(done)
 		<-cancelled
 	}()
-	if C.am_portal_open(p) == 0 {
+	raw := C.CString(restore)
+	defer C.free(unsafe.Pointer(raw))
+	var persist C.int
+	if save != nil {
+		persist = 1
+	}
+	if C.am_portal_open(p, raw, persist) == 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if p.diagnostic != nil {
-			return errors.New(C.GoString(p.diagnostic))
+			return &PortalStageError{Stage: C.GoString(p.diagnostic)}
 		}
-		return errors.New("screen sharing denied or unavailable")
+		return &PortalStageError{Stage: "portal unavailable"}
+	}
+	if save != nil && p.restore_token != nil && ctx.Err() == nil {
+		save(C.GoString(p.restore_token))
 	}
 	var pixels []byte
 	defer func() { clear(pixels) }()
@@ -108,7 +137,7 @@ func RunPortal(ctx context.Context, consume func(Frame) error) error {
 		var data *C.uint8_t
 		n := C.am_portal_next(p, &data, &width, &height)
 		if n < 0 {
-			return errors.New("screen sharing ended or desktop unavailable")
+			return &PortalStageError{Stage: "PipeWire or local session ended"}
 		}
 		if n > 0 {
 			size, err := frameSize(int(width), int(height))
@@ -130,7 +159,7 @@ func RunPortal(ctx context.Context, consume func(Frame) error) error {
 			}
 			firstFrame = time.Time{}
 		} else if !firstFrame.IsZero() && time.Now().After(firstFrame) {
-			return errors.New("screen sharing produced no frames")
+			return &PortalStageError{Stage: "first frame timeout"}
 		}
 		select {
 		case <-ctx.Done():

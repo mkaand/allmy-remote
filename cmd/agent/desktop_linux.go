@@ -51,8 +51,10 @@ func cbool(value bool) C.int {
 	return 0
 }
 
-func desktopInit() bool {
-	return C.desktop_init((*C.uchar)(unsafe.Pointer(&linuxLightLogo[0])), C.size_t(len(linuxLightLogo)), (*C.uchar)(unsafe.Pointer(&linuxDarkLogo[0])), C.size_t(len(linuxDarkLogo))) != 0
+func desktopInit(auto bool) bool {
+	version := C.CString("v" + agentVersion + " | Development preview")
+	defer C.free(unsafe.Pointer(version))
+	return C.desktop_init((*C.uchar)(unsafe.Pointer(&linuxLightLogo[0])), C.size_t(len(linuxLightLogo)), (*C.uchar)(unsafe.Pointer(&linuxDarkLogo[0])), C.size_t(len(linuxDarkLogo)), cbool(auto), version) != 0
 }
 
 func desktopText(value string, apply func(*C.char)) {
@@ -80,7 +82,7 @@ func runLinuxDesktop(auto bool) error {
 	defer unix.Close(lock)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if !desktopInit() {
+	if !desktopInit(auto) {
 		return errors.New("GTK desktop session unavailable")
 	}
 	defer C.desktop_destroy()
@@ -102,6 +104,9 @@ func runLinuxDesktop(auto bool) error {
 	mode := loadLinuxTheme()
 	desktopApplyTheme(mode)
 	startupEnabled, startupErr := linuxStartupEnabled()
+	if !startupEnabled || startupErr != nil {
+		C.desktop_show()
+	}
 	C.desktop_set_startup(cbool(startupEnabled))
 	var state agent.State
 	var ready, busy, running, quitting bool
@@ -217,6 +222,7 @@ func runLinuxDesktop(auto bool) error {
 					state = event.state
 					if event.err != nil {
 						desktopStatus(event.err.Error())
+						C.desktop_show()
 						if auto && startupEnabled && startupErr == nil && !quitting && keyringRetryAllowed(event.err, retries) {
 							retries++
 							retryTimer = time.AfterFunc(10*time.Second, func() {
@@ -235,6 +241,7 @@ func runLinuxDesktop(auto bool) error {
 						}
 					} else {
 						desktopStatus("Not paired. Use a one-time enrollment grant.")
+						C.desktop_show()
 					}
 					if event.err == nil {
 						auto = false
@@ -370,7 +377,10 @@ func runLinuxDesktop(auto bool) error {
 					busy = true
 					refresh()
 					go func() {
-						_, _, err := loadLinuxEnrollmentContext(ctx)
+						current, exists, err := loadLinuxEnrollmentContext(ctx)
+						if err == nil && exists {
+							_, err = takeLinuxRestore(ctx, current)
+						}
 						if err == nil {
 							err = setLinuxStartup(false)
 						}
@@ -427,7 +437,7 @@ func runLinuxDesktop(auto bool) error {
 func linuxDesktopSmoke() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if !desktopInit() {
+	if !desktopInit(false) {
 		return errors.New("GTK initialization failed")
 	}
 	defer C.desktop_destroy()

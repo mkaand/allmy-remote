@@ -41,6 +41,8 @@ const (
 	idPreview = 112
 )
 
+const idStopView = 113
+
 type windowClass struct {
 	Size, Style                        uint32
 	Proc                               uintptr
@@ -101,6 +103,7 @@ type nativeUI struct {
 	preview                    *localPreview
 	remoteOffer                *remoteUIOffer
 	remotePrompt               bool
+	remoteIcon                 uintptr
 }
 
 var currentUI *nativeUI
@@ -197,8 +200,40 @@ func (u *nativeUI) build() error {
 	return nil
 }
 
+func (u *nativeUI) remoteViewing() bool {
+	return u.preview != nil && u.preview.remote != nil && !u.preview.stopping
+}
+
+// Create a small red status disk for the notification area. No balloon or
+// foreground window is needed while an authorized view is active.
+func createRemoteIcon(instance uintptr) uintptr {
+	var mask [32 * 4]byte
+	for i := range mask {
+		mask[i] = 0xff
+	}
+	var pixels [32 * 32 * 4]byte
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			dx, dy := 2*x-31, 2*y-31
+			if dx*dx+dy*dy <= 27*27 {
+				mask[y*4+x/8] &^= byte(0x80 >> (x % 8))
+				i := (y*32 + x) * 4
+				pixels[i], pixels[i+1], pixels[i+2], pixels[i+3] = 52, 54, 224, 255
+			}
+		}
+	}
+	h, _, _ := user32.NewProc("CreateIcon").Call(instance, 32, 32, 1, 32,
+		uintptr(unsafe.Pointer(&mask[0])), uintptr(unsafe.Pointer(&pixels[0])))
+	return h
+}
+
 func (u *nativeUI) notify(action uintptr, text string) bool {
-	d := trayData{Window: u.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: u.icon}
+	icon := u.icon
+	if u.preview != nil && u.preview.remote != nil {
+		icon = u.remoteIcon
+		text = "Remote view active - right-click to stop"
+	}
+	d := trayData{Window: u.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: icon}
 	d.Size = uint32(unsafe.Sizeof(d))
 	v, _ := windows.UTF16FromString("AllMy Remote " + versionLabel() + " - " + text)
 	copy(d.Tip[:127], v)
@@ -352,6 +387,10 @@ func (u *nativeUI) command(id int) {
 		show(u.hwnd, true)
 	case idPreview:
 		u.diagnostics()
+	case idStopView:
+		if u.remoteViewing() {
+			u.stopPreview()
+		}
 	case idPair:
 		u.pairDevice()
 	case idConnect:
@@ -422,6 +461,7 @@ func (u *nativeUI) menu() {
 	appendItem(idOpen, "Open AllMy Remote", false)
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
+	appendItem(idStopView, "Stop remote view", !u.remoteViewing())
 	appendItem(idPreview, "Diagnostics", u.preview != nil || u.exiting)
 	appendItem(idExit, "Exit", false)
 	var p point
@@ -457,7 +497,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case wmClose:
-			u.stopPreview()
+			if !u.remoteViewing() {
+				u.stopPreview()
+			}
 			if u.tray && u.appearance.minimize {
 				show(hwnd, false)
 			} else {
@@ -465,7 +507,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case wmSystem:
-			if wparam&0xfff0 == 0xf020 {
+			if wparam&0xfff0 == 0xf020 && !u.remoteViewing() {
 				u.stopPreview()
 			}
 			if wparam&0xfff0 == 0xf020 && u.tray && u.appearance.minimize {
@@ -505,7 +547,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case 0x0018: // WM_SHOWWINDOW
-			if wparam == 0 {
+			if wparam == 0 && !u.remoteViewing() {
 				u.stopPreview()
 			}
 		case wmDestroy:
@@ -519,6 +561,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			if msg == u.taskbar && msg != 0 {
 				u.tray = u.notify(0, "Open agent")
 				if !u.tray {
+					u.stopPreview()
 					show(hwnd, true)
 				}
 				u.refresh()
@@ -557,7 +600,11 @@ func runGUI(auto bool) error {
 	defer user32.NewProc("DestroyIcon").Call(icon)
 	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
 	font, _, _ := gdi32.NewProc("GetStockObject").Call(17)
-	u := &nativeUI{path: path, instance: instance, icon: icon, font: font, dpi: int(dpi)}
+	remoteIcon := createRemoteIcon(instance)
+	if remoteIcon != 0 {
+		defer user32.NewProc("DestroyIcon").Call(remoteIcon)
+	}
+	u := &nativeUI{path: path, instance: instance, icon: icon, font: font, dpi: int(dpi), remoteIcon: remoteIcon}
 	currentUI = u
 	defer func() {
 		if u.preview != nil {

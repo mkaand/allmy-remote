@@ -97,6 +97,8 @@ func (d *DeviceRegistry) register(mux *http.ServeMux, auth *Auth) {
 		}
 	}
 	mux.HandleFunc("GET /api/v1/devices", operator(false, d.list))
+	mux.HandleFunc("GET /api/v1/devices/{id}/thumbnail", operator(false, d.readThumbnail))
+	mux.HandleFunc("POST /api/v1/devices/{id}/thumbnail", operator(true, d.writeThumbnail))
 	mux.HandleFunc("POST /api/v1/enrollment/grants", operator(true, d.grant))
 	mux.HandleFunc("POST /api/v1/enrollment/exchange", d.exchange)
 	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", operator(true, d.revoke))
@@ -314,6 +316,7 @@ type deviceView struct {
 	InternalIPAvailable bool               `json:"internal_ip_available"`
 	ExternalIPAvailable bool               `json:"external_ip_available"`
 	MediaAvailable      bool               `json:"media_available,omitempty"`
+	ThumbnailAt         int64              `json:"thumbnail_at,omitempty"`
 }
 
 func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
@@ -361,6 +364,9 @@ func (d *DeviceRegistry) snapshot(ctx context.Context) ([]deviceView, error) {
 				v.InternalIPAvailable = c.sample.InternalIP != ""
 			}
 		}
+		if !revoked.Valid && d.media != nil {
+			v.ThumbnailAt = d.thumbnailTime(v.ID)
+		}
 		devices = append(devices, v)
 	}
 	return devices, rows.Err()
@@ -395,6 +401,7 @@ func (d *DeviceRegistry) revokeDevice(ctx context.Context, id string) (bool, err
 	if err != nil || n != 1 {
 		return false, err
 	}
+	d.removeThumbnail(id)
 	if d.media != nil {
 		d.media.hub.StopDevice(id)
 	}
@@ -474,6 +481,7 @@ func (d *DeviceRegistry) deleteRevoked(w http.ResponseWriter, r *http.Request) {
 		status(w, 409, "device_not_revoked_or_missing")
 		return
 	}
+	d.removeThumbnail(id)
 	status(w, 200, "deleted")
 }
 

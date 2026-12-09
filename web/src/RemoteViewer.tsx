@@ -53,7 +53,7 @@ function acknowledge(ws: WebSocket, sequence: bigint) {
 
 // Exactly one requested view per dashboard. Canvas is the active thumbnail
 // and expanded view: no second stream, background snapshot, history or storage.
-export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void}) {
+export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEnd: () => void; onThumbnail: (at: number) => void}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const stopRef = useRef<() => void>(() => {});
   const [status, setStatus] = useState("Connecting to device…");
@@ -64,8 +64,34 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
     let url = "", image: HTMLImageElement | undefined;
     let decoding = false, stopped = false;
     let secure: Awaited<ReturnType<typeof createSecureViewer>> | undefined;
+    let frameCount = 0, savedCount = 0, lastSaved = 0;
+    let saving: Promise<void> = Promise.resolve();
+    function saveThumbnail(force = false) {
+      const source = canvas.current;
+      if (!source || frameCount === 0 || savedCount === frameCount ||
+          (!force && Date.now() - lastSaved < 5000)) return;
+      savedCount = frameCount;
+      lastSaved = Date.now();
+      // Copy synchronously before stop clears the live canvas. Only the
+      // last small rendered image is stored; no idle capture or history.
+      const small = document.createElement("canvas");
+      const ratio = Math.min(320 / source.width, 180 / source.height, 1);
+      small.width = Math.max(1, Math.round(source.width * ratio));
+      small.height = Math.max(1, Math.round(source.height * ratio));
+      const context = small.getContext("2d", {alpha: false});
+      if (!context) return;
+      context.drawImage(source, 0, 0, small.width, small.height);
+      const blob = new Promise<Blob | null>(resolve => small.toBlob(resolve, "image/jpeg", 0.72));
+      saving = saving.catch(() => {}).then(async () => {
+        const data = await blob;
+        if (!data || data.size > 128 * 1024) return;
+        const result = await api.saveThumbnail(device, data);
+        if (Number.isSafeInteger(result.thumbnail_at) && result.thumbnail_at > 0) onThumbnail(result.thumbnail_at);
+      }).catch(() => {});
+    }
     function stop(notify = true) {
       if (stopped) return;
+      if (notify) saveThumbnail(true);
       stopped = true;
       ctrl.abort();
       secure?.close(); secure = undefined;
@@ -129,6 +155,8 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
             const context = target.getContext("2d", {alpha: false});
             if (!context) { stop(); return; }
             context.drawImage(img, 0, 0);
+            frameCount++;
+            saveThumbnail();
             URL.revokeObjectURL(url); url = "";
             img.onload = img.onerror = null;
             image = undefined;
@@ -173,7 +201,7 @@ export function RemoteViewer({device, onEnd}: {device: string; onEnd: () => void
       window.removeEventListener("pagehide", pagehide);
       stop(false);
     };
-  }, [device, onEnd]);
+  }, [device, onEnd, onThumbnail]);
 
   return <section className={"remote-view" + (expanded ? " remote-expanded" : "")} aria-label="Remote desktop viewer">
     <div className="remote-screen"><canvas ref={canvas} width={1} height={1} aria-label="Authorized desktop image" /></div>

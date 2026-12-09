@@ -9,6 +9,7 @@ export type Device = {
   internal_ip_available?: boolean;
   external_ip_available?: boolean;
   media_available?: boolean;
+  thumbnail_at?: number;
 };
 
 export type Grant = { grant: string; expires_at: number };
@@ -39,6 +40,14 @@ export const api = {
   version: (signal?: AbortSignal) => request<{version: string}>("/version", "GET", undefined, signal),
   mediaRequest: (device: string, signal: AbortSignal) => request<{session: string; session_secret: string}>("/media/request", "POST", {device, secure: true}, signal),
   mediaStatus: (session: string, signal: AbortSignal) => request<{state: string; ticket?: string}>("/media/status", "POST", {session}, signal),
+  saveThumbnail: async (device: string, blob: Blob) => {
+    const response = await fetch("/api/v1/devices/" + encodeURIComponent(device) + "/thumbnail", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: {"Content-Type": "image/jpeg"}, body: blob, signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw new APIError(response.status);
+    return await response.json() as {thumbnail_at: number};
+  },
   mediaStop: (session: string) => request<{status: string}>("/media/stop", "POST", {session}, AbortSignal.timeout(3000)),
   session: (signal?: AbortSignal) => request<{status: string}>("/session", "GET", undefined, signal),
   login: (password: string) => request<{status: string}>("/session/login", "POST", {username: "admin", password}),

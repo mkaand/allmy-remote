@@ -18,7 +18,7 @@ type linuxRemoteOffer struct {
 }
 
 // A control worker owns the secret, proof and capture lifetime; GTK owns
-// only the visible Stop window. System portal permission remains independent.
+// the tray and existing status. System portal permission remains independent.
 func runLinuxRemoteOffer(control context.Context, state agent.State, request agent.ViewRequest, publish func(desktopEvent)) {
 	if !request.Secure() || control.Err() != nil {
 		return

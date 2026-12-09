@@ -89,6 +89,9 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
   const [editing, setEditing] = useState(false);
   const [draftName, setDraftName] = useState(device.name);
   const [draftIcon, setDraftIcon] = useState(device.icon);
+  const [savedThumbnail, setSavedThumbnail] = useState(0);
+  const thumbnailAt = Math.max(device.thumbnail_at ?? 0, savedThumbnail);
+  const [failedThumbnail, setFailedThumbnail] = useState(0);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || device.status === "revoked") return;
@@ -106,7 +109,7 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
     <div className="device-body">
       <div className={"device-overview" + (activeView ? " has-live-view" : "") + (device.status === "revoked" ? " revoked-overview" : "")}>
         <div className="device-visual">
-          {activeView ? <RemoteViewer device={device.id} onEnd={onEnd} /> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
+          {activeView ? <RemoteViewer device={device.id} onEnd={onEnd} onThumbnail={setSavedThumbnail} /> : device.status !== "revoked" && thumbnailAt > 0 && failedThumbnail !== thumbnailAt ? <div className="last-desktop"><img key={thumbnailAt} src={"/api/v1/devices/" + encodeURIComponent(device.id) + "/thumbnail"} alt="Last desktop thumbnail" onError={() => setFailedThumbnail(thumbnailAt)} /><span>Last view · {new Date(thumbnailAt).toLocaleString()}</span></div> : <div className="desktop-placeholder" aria-label="No active desktop preview"><DeviceIcon value={device.icon} platform={device.platform} /><span>{device.status === "online" ? "No active view session" : "Desktop unavailable"}</span></div>}
         </div>
         {device.status !== "revoked" && <dl className="metrics" aria-label="Host utilization; Disk is the system drive">
           <Metric label="CPU" kind="cpu" value={device.status === "online" ? device.metrics?.cpu_percent : undefined} />

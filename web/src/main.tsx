@@ -320,7 +320,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
     </section>
     <section aria-labelledby="devices-title">
       <div className="section-head devices-heading"><h2 id="devices-title">Devices</h2>
-        <button title="Auto-refreshes every 10 seconds while visible" onClick={() => { setRevealEpoch(n => n + 1); void refresh(); }}>Refresh</button></div>
+        <button className="primary" title="Auto-refreshes every 10 seconds while visible" onClick={() => { setRevealEpoch(n => n + 1); void refresh(); }}>Refresh</button></div>
       {error && <p className="error panel" role="alert">{error}{devices !== null ? " Displayed data may be stale." : ""}</p>}
       {devices === null ? <p role="status">Loading devices…</p> : devices.length === 0 ?
         <div className="panel empty"><h3>No devices enrolled</h3><p>Generate a grant to connect an authorized agent.</p></div> :

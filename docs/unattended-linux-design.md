@@ -1,0 +1,68 @@
+# Linux unattended access — design constraints
+
+Status: development branch, not a released implementation.
+
+## Goals
+
+For an explicitly provisioned device, normal startup and remote viewing require
+no per-connection AllMy Remote prompts. Preserve owner consent, OS authorization,
+visible capture indication, local stop, active unlocked local-session checks,
+existing media authentication and encryption. Never treat a missing or revoked
+OS permission as authorization. Retain the ScreenCast portal backend for
+ordinary desktops. Do not enable an additional network listener by default.
+
+## Tray
+
+A real StatusNotifierWatcher and connected AppIndicator are required before
+hiding. An opted-in automatic launch waits for registration, exposes the
+window if the tray is unavailable, and can hide again when a late watcher
+appears and protected enrollment is ready. Manual window interaction cancels
+automatic hiding. No agent can make an absent GNOME tray host render an icon.
+Host extension compatibility is a separate provisioning concern.
+
+## Credential storage
+
+The target machine has TPM2 and systemd 255, but its desktop UID cannot open
+TPM devices and systemd-creds lacks user-scope support. A system service may
+receive a host+TPM2 sealed random master key through LoadCredentialEncrypted.
+Before implementing deployment, verify an ephemeral synthetic credential
+round trip in a non-root service. Do not use auto fallback to a host-only key.
+
+Design candidate: dedicated unprivileged service, isolated state directory,
+authenticated local socket with SO_PEERCRED and a root-provisioned exact UID,
+bounded requests, no network access, no generic command or decryption API.
+Use AEAD with random nonces, purpose and version binding, atomic durable
+writes, and one-use token consumption before returning a restore token.
+Bind token state to the enrollment. Keep enrollment and token writes
+transactional across unpair/migration. Never log credential material.
+
+Explicit opt-in and migration must verify the existing enrollment, preserve
+identity, and verify protected state before switching providers. An unavailable
+or corrupt selected provider must fail closed, not silently fall back to
+libsecret or plaintext. Keep rollback recoverable and disclose same-UID,
+root and full-device compromise limits. TPM/PCR policy changes can require
+owner recovery. Keyring unlock remains a recovery action for legacy storage
+only, not normal broker-mode startup.
+
+## Capture
+
+GNOME Remote Desktop is a supported OS-provisioned remote desktop service.
+Its existing-session screen sharing is distinct from remote login/headless
+sessions; its user-mode credential path can also depend on libsecret.
+Do not assume system-mode login shares the existing physical desktop.
+Check installed version, documented provisioning and listener/security
+boundaries before selecting an integration. Do not rely on private Mutter
+interfaces to defeat portal consent. If supported provisioning cannot provide
+the required existing-session behavior, retain the OS-authorized portal
+path and report the limitation explicitly.
+
+The release 118 portal persistence flow has been observed working after
+the owner selected Remember my choice. Keep it intact until a supported
+alternative is verified. No new OS permissions or network service are
+enabled by this design document.
+
+References:
+- https://www.freedesktop.org/software/systemd/man/255/systemd-creds.html
+- https://manpages.ubuntu.com/manpages/noble/man1/grdctl.1.html
+- https://github.com/GNOME/gnome-remote-desktop/blob/main/docs/configuration.md
+- https://extensions.gnome.org/extension/615/appindicator-support/

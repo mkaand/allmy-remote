@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"runtime"
+	"time"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/capture"
+	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 type remoteUIOffer struct {
@@ -96,9 +98,9 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 			log("media_grant_failed")
 			return err
 		}
-		log("media_grant_ready")
+		log("media_grant_ready ref=" + media.DiagnosticRef(grant.Session))
 		err = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, func(captureCtx context.Context, consume func(capture.Frame) error) error {
-			return runRemotePrimary(captureCtx, allowed, u.displayEpoch.Load, consume, log)
+			return runRemotePrimary(captureCtx, allowed, u.displayEpoch.Load, u.displayState.Load, consume, log)
 		}, secret)
 		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			log("remote_session_failed")
@@ -114,7 +116,7 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 
 // The execution-state request is thread-scoped. Keep it on the capture
 // worker only, release it on every exit, and do not change the power plan.
-func runRemotePrimary(ctx context.Context, allowed func() bool, epoch func() uint64, consume func(capture.Frame) error, report func(string)) error {
+func runRemotePrimary(ctx context.Context, allowed func() bool, epoch func() uint64, displayState func() uint32, consume func(capture.Frame) error, report func(string)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	const continuous = 0x80000000
@@ -126,5 +128,21 @@ func runRemotePrimary(ctx context.Context, allowed func() bool, epoch func() uin
 	} else {
 		report("display_request_failed")
 	}
+	states := [...]string{"unknown", "off", "on", "dimmed"}
+	report("display_state=" + states[displayState()%4])
+	// A sleeping display can need time to settle. Do not require a physical
+	// monitor to turn on: the existing headless path may work with it off.
+	deadline := time.Now().Add(2 * time.Second)
+	for displayState() == 1 && time.Now().Before(deadline) {
+		if ctx.Err() != nil || !allowed() {
+			return context.Canceled
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	report("display_ready_state=" + states[displayState()%4])
 	return capture.RunRecoveringPrimary(ctx, allowed, epoch, consume, report)
 }

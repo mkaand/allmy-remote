@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -149,6 +150,7 @@ func (m *mediaCoordinator) stopLocked(id string, rec *mediaRecord) {
 	rec.viewerTicket = ""
 	rec.sessionSecret = ""
 	delete(m.records, id)
+	log.Printf("media ref=%s stage=record_removed", media.DiagnosticRef(id))
 }
 
 func (m *mediaCoordinator) stopAllLocked() {
@@ -360,6 +362,7 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		status(w, 409, "media_unavailable")
 		return
 	}
+	log.Printf("media ref=%s stage=request_accepted", media.DiagnosticRef(s.ID))
 	m.records[s.ID] = &mediaRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL), secure: input.Secure, sessionSecret: code}
 	response := map[string]string{"session": s.ID}
 	if code != "" {
@@ -440,6 +443,7 @@ func (m *mediaCoordinator) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec.approved, rec.viewerTicket = true, tickets.Viewer
+	log.Printf("media ref=%s stage=approved", media.DiagnosticRef(input.Session))
 	writeJSON(w, 200, map[string]string{"session": input.Session, "ticket": tickets.Agent})
 }
 
@@ -453,6 +457,12 @@ func (m *mediaCoordinator) stopAgent(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 	rec := m.records[input.Session]
 	if !m.agentLocked(r, rec, true) {
+		// No change to auth semantics. Distinguish missing record from denial.
+		if rec == nil {
+			log.Print("media stage=agent_stop_record_missing")
+		} else {
+			log.Printf("media ref=%s stage=agent_stop_denied", media.DiagnosticRef(input.Session))
+		}
 		status(w, 403, "forbidden")
 		return
 	}
@@ -485,7 +495,10 @@ func (m *mediaCoordinator) attachAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	b := rec.session.Binding
 	if _, err = m.hub.AttachAgent(ids[0], b.Device, b.Generation, tickets[0], conn); err != nil {
+		log.Printf("media ref=%s stage=agent_attachment_denied", media.DiagnosticRef(ids[0]))
 		_ = conn.CloseNow()
+	} else {
+		log.Printf("media ref=%s stage=agent_attached", media.DiagnosticRef(ids[0]))
 	}
 }
 
@@ -537,5 +550,8 @@ func (m *mediaCoordinator) attachViewer(w http.ResponseWriter, r *http.Request) 
 	}
 	if _, err := m.hub.AttachViewer(input.Session, loginID(hash), input.Ticket, conn); err == nil {
 		owned = true
+		log.Printf("media ref=%s stage=viewer_attached", media.DiagnosticRef(input.Session))
+	} else {
+		log.Printf("media ref=%s stage=viewer_attachment_denied", media.DiagnosticRef(input.Session))
 	}
 }

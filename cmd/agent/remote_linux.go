@@ -11,6 +11,7 @@ import (
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/capture"
+	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 type linuxRemoteOffer struct {
@@ -58,9 +59,24 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 		status = "Connected; media grant failed."
 		return
 	}
+	ref := media.DiagnosticRef(grant.Session)
+	log.Printf("media ref=%s stage=linux_grant_ready", ref)
 	err = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, func() bool {
 		return ctx.Err() == nil
-	}, capture.RunPortal, secret)
+	}, func(captureCtx context.Context, consume func(capture.Frame) error) error {
+		first := true
+		log.Printf("media ref=%s stage=linux_portal_begin", ref)
+		err := capture.RunPortal(captureCtx, func(frame capture.Frame) error {
+			if first {
+				log.Printf("media ref=%s stage=linux_first_frame", ref)
+				first = false
+			}
+			return consume(frame)
+		})
+		// Native failures are fixed stage names; do not print arbitrary consumer errors.
+		log.Printf("media ref=%s stage=linux_portal_end", ref)
+		return err
+	}, secret)
 	if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 		status = "Connected; remote view failed."
 		// Capture/transport error text is fixed by the native source and sender.

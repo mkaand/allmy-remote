@@ -106,6 +106,7 @@ type nativeUI struct {
 	remotePrompt               bool
 	remoteIcon                 uintptr
 	displayEpoch               atomic.Uint64
+	displayState               atomic.Uint32
 }
 
 var currentUI *nativeUI

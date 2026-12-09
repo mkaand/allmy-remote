@@ -160,11 +160,19 @@ func runLinuxDesktop(auto bool) error {
 		refresh()
 		s := state
 		go func() {
+			probeErr := capture.PortalProbe(work)
 			report := func(message string) {
+				if message == "Connected; heartbeat only." {
+					if probeErr != nil {
+						message = "Connected; " + probeErr.Error()
+					} else {
+						message = "Connected; screen sharing available."
+					}
+				}
 				publish(desktopEvent{kind: "status", text: message})
 			}
 			var handle agent.ViewHandler
-			if capture.PortalAvailable(work) {
+			if probeErr == nil {
 				handle = func(control context.Context, request agent.ViewRequest) {
 					runLinuxRemoteOffer(control, s, request, publish)
 				}
@@ -280,6 +288,9 @@ func runLinuxDesktop(auto bool) error {
 					if remote == event.remote {
 						C.desktop_remote_close()
 						remote = nil
+						if event.text != "" {
+							desktopStatus(event.text)
+						}
 					}
 				case "stopped":
 					stopRemote()

@@ -42,3 +42,28 @@ func TestPortalRejectsInvalidStart(t *testing.T) {
 		t.Fatal("nil consumer accepted")
 	}
 }
+
+func TestPortalLoginEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		expected, uid          uint32
+		active, locked, remote int
+		kind                   string
+		want                   int
+	}{
+		{"eligible", 1000, 1000, 1, 0, 0, "wayland", 2},
+		{"locked", 1000, 1000, 1, 1, 0, "wayland", 1},
+		{"inactive", 1000, 1000, 0, 0, 0, "wayland", 0},
+		{"remote", 1000, 1000, 1, 0, 1, "wayland", 0},
+		{"x11", 1000, 1000, 1, 0, 0, "x11", 0},
+		{"wrong uid", 1000, 1001, 1, 0, 0, "wayland", -1},
+		{"root", 0, 0, 1, 0, 0, "wayland", -1},
+		{"unknown lock", 1000, 1000, 1, -1, 0, "wayland", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nativeLoginClassify(tc.expected, tc.uid, tc.active, tc.locked, tc.remote, tc.kind); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

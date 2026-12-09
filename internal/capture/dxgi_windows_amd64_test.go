@@ -67,12 +67,12 @@ func TestHRESULT(t *testing.T) {
 }
 
 func TestRemoteRecoveryClassification(t *testing.T) {
-	for _, err := range []error{errNoPrimaryOutput, errTopologyChanged, errFirstFrame, hrError("AcquireNextFrame", 0x887a0026)} {
+	for _, err := range []error{errNoPrimaryOutput, errTopologyChanged, errFirstFrame, hrError("AcquireNextFrame", 0x887a0026), hrError("DuplicateOutput", 0x80070005)} {
 		if !recoverableDXGI(err) {
 			t.Fatal("expected recoverable capture failure", err)
 		}
 	}
-	for _, err := range []error{ErrProtected, ErrUnsupported, context.Canceled, hrError("DuplicateOutput", 0x80070005)} {
+	for _, err := range []error{ErrProtected, ErrUnsupported, context.Canceled, hrError("Map staging texture", 0x80070005)} {
 		if recoverableDXGI(err) {
 			t.Fatal("unexpected retry", err)
 		}
@@ -105,5 +105,18 @@ func TestRemoteRecoveryBoundAndConsumerFailure(t *testing.T) {
 	}, report, time.Nanosecond)
 	if attempts != 0 || !errors.Is(err, context.Canceled) {
 		t.Fatal("capture gate must prevent recovery", attempts, err)
+	}
+}
+
+func TestAccessDeniedRecoveryStopsWhenDesktopChanges(t *testing.T) {
+	allowed := true
+	attempts := 0
+	err := recoverCapture(context.Background(), func() bool { return allowed }, func(context.Context) (bool, error) {
+		attempts++
+		allowed = false
+		return true, hrError("DuplicateOutput", 0x80070005)
+	}, func(string) {}, time.Nanosecond)
+	if attempts != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatal("desktop gate must stop retries", attempts, err)
 	}
 }

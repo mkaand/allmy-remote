@@ -136,3 +136,15 @@ locked or ambiguous matches fail closed; explicit session IDs are not
 substituted. The selected session remains pinned and checked during capture.
 Readiness failures appear as nonmodal status. Native portal consent is
 unchanged; persistent permission restoration is not implemented here.
+
+### Capture reliability and diagnostic correlation
+
+Remote Windows capture observes console display notifications, waits briefly
+if the console reports off, and retries DuplicateOutput E_ACCESSDENIED only
+within the existing four-attempt budget and while the ordinary local desktop
+remains authorized. No privilege elevation or secure desktop capture.
+Linux portal stages and numeric response status are emitted to local stderr;
+no screen names, tokens or D-Bus paths are logged. Server media lifecycle and
+agent grant logs use a truncated domain-separated SHA-256 correlation label,
+never the raw session ID. Missing-record agent-stop remains forbidden.
+Portal persistence and unattended credential storage are not changed here.

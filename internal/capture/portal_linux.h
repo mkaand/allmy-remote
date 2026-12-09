@@ -39,6 +39,7 @@ typedef struct {
 typedef struct {
     GVariant *results;
     gboolean done;
+    guint32 code;
 } am_response;
 
 static void am_wipe_free(uint8_t *data, size_t size) {
@@ -75,6 +76,7 @@ static void am_response_cb(GDBusConnection *connection, const gchar *sender,
     if (r->done || !g_variant_is_of_type(args, G_VARIANT_TYPE("(ua{sv})"))) return;
     g_variant_get(args, "(u@a{sv})", &code, &results);
     r->done = TRUE;
+    r->code = code;
     if (code == 0) r->results = results;
     else g_variant_unref(results);
 }
@@ -109,6 +111,8 @@ static void am_close_object(am_portal *p, const gchar *path, const gchar *interf
 // avoiding the early-Response race. Older unpredictable handles are rejected.
 static GVariant *am_request(am_portal *p, const gchar *method,
                             const gchar *token, GVariant *parameters) {
+    p->diagnostic = method;
+    g_message("allmy capture portal stage=%s begin", method);
     const gchar *unique = g_dbus_connection_get_unique_name(p->bus);
     if (!unique || unique[0] != ':') {
         g_variant_unref(g_variant_ref_sink(parameters));
@@ -126,6 +130,7 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         AM_PORTAL_PATH, AM_CAST, method, parameters, G_VARIANT_TYPE("(o)"),
         G_DBUS_CALL_FLAGS_NONE, 3000, p->cancel, NULL);
     gboolean matched = FALSE;
+    if (!reply) g_message("allmy capture portal stage=%s call_failed", method);
     if (reply) {
         const gchar *actual;
         g_variant_get(reply, "(&o)", &actual);
@@ -143,6 +148,8 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         if (response.results) g_variant_unref(response.results);
         response.results = NULL;
     }
+    g_message("allmy capture portal stage=%s matched=%d response=%d code=%u closed=%d canceled=%d",
+        method, matched, response.done, response.code, p->closed, g_cancellable_is_cancelled(p->cancel));
     g_dbus_connection_signal_unsubscribe(p->bus, sub);
     am_pump(p);
     g_free(path);
@@ -517,6 +524,8 @@ static int am_portal_open(am_portal *p) {
     if (streams) g_variant_unref(streams);
     g_variant_unref(results);
     if (!valid || !am_alive(p) || !am_login_ok(p)) return 0;
+    p->diagnostic = "OpenPipeWireRemote";
+    g_message("allmy capture portal stage=OpenPipeWireRemote begin");
     GUnixFDList *fds = NULL;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     reply = g_dbus_connection_call_with_unix_fd_list_sync(p->bus, p->owner,
@@ -531,10 +540,13 @@ static int am_portal_open(am_portal *p) {
     }
     if (reply) g_variant_unref(reply);
     if (fds) g_object_unref(fds);
+    g_message("allmy capture portal stage=OpenPipeWireRemote result=%d", fd >= 0);
     if (fd < 0) return 0;
     if (!am_alive(p)) { close(fd); return 0; }
     p->diagnostic = "PipeWire capture unavailable";
-    return am_pipewire(p, fd, node);
+    int connected = am_pipewire(p, fd, node);
+    g_message("allmy capture portal stage=PipeWire result=%d", connected);
+    return connected;
 }
 
 // Only the Go capture thread accesses snapshot. The PipeWire callback

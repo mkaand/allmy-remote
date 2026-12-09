@@ -25,6 +25,8 @@ const (
 
 var wtsAPI = windows.NewLazySystemDLL("wtsapi32.dll")
 
+var consoleDisplayGUID = windows.GUID{Data1: 0x6fe69556, Data2: 0x704a, Data3: 0x47a0, Data4: [8]byte{0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}}
+
 type previewStats struct {
 	count, bytes  int
 	width, height int
@@ -38,6 +40,7 @@ type localPreview struct {
 	registered      bool
 	powerRegistered bool
 	power           uintptr
+	displayPower    uintptr
 	stopping        bool
 	cancel          context.CancelFunc
 	done            chan struct{}
@@ -302,6 +305,9 @@ func (p *localPreview) destroy() {
 		return
 	}
 	user32.NewProc("KillTimer").Call(p.hwnd, previewTimer)
+	if p.displayPower != 0 {
+		user32.NewProc("UnregisterPowerSettingNotification").Call(p.displayPower)
+	}
 	if p.powerRegistered {
 		user32.NewProc("UnregisterSuspendResumeNotification").Call(p.power)
 	}
@@ -439,6 +445,10 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 		p.power, _, _ = reg.Call(p.hwnd, 0)
 	}
 	p.powerRegistered = p.power != 0
+	if remote != nil {
+		u.displayState.Store(0) // unknown until the OS reports a value
+		p.displayPower, _, _ = user32.NewProc("RegisterPowerSettingNotification").Call(p.hwnd, uintptr(unsafe.Pointer(&consoleDisplayGUID)), 0)
+	}
 	if !p.registered || !p.powerRegistered || !localDesktop() {
 		fail()
 		return
@@ -535,6 +545,17 @@ func previewProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case 0x0218: // WM_POWERBROADCAST
+			if p.remote != nil && wparam == 0x8013 && lparam != 0 {
+				// POWERBROADCAST_SETTING: GUID, DWORD length, DWORD state.
+				setting := (*struct {
+					GUID   windows.GUID
+					Length uint32
+					State  uint32
+				})(unsafe.Pointer(lparam))
+				if setting.GUID == consoleDisplayGUID && setting.Length == 4 && setting.State <= 2 {
+					u.displayState.Store(setting.State + 1)
+				}
+			}
 			if wparam == 0 || wparam == 4 || wparam == 7 || wparam == 18 {
 				u.stopPreview()
 			}

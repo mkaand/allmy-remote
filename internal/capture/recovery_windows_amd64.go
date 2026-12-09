@@ -27,6 +27,9 @@ func recoverableDXGI(err error) bool {
 	if !errors.As(err, &native) {
 		return false
 	}
+	if native.code == 0x80070005 {
+		return native.op == "DuplicateOutput" // only retry native initialization; desktop gate still applies
+	}
 	switch native.code {
 	case 0x887a0026, 0x887a0005, 0x887a0007, 0x887a0022:
 		return true // access lost, device removed/reset, temporarily unavailable
@@ -76,6 +79,9 @@ func recoverCapture(ctx context.Context, allowed func() bool, attempt recoveryAt
 		report(dxgiDiagnostic(err))
 		if n == 4 || !recoverableDXGI(err) {
 			return err
+		}
+		if !allowed() {
+			return context.Canceled
 		}
 		if err := pause(ctx, delay); err != nil {
 			return err
@@ -146,5 +152,5 @@ func RunRecoveringPrimary(ctx context.Context, allowed func() bool, epoch func()
 				}
 			}
 		}
-	}, report, 500*time.Millisecond)
+	}, report, 1500*time.Millisecond)
 }

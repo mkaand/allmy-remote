@@ -19,14 +19,19 @@ import (
 // PortalAvailable checks the native portal and active local graphical login
 // without creating a capture session or requesting permission.
 func PortalAvailable(ctx context.Context) bool {
+	return PortalProbe(ctx) == nil
+}
+
+// PortalProbe exposes only fixed local readiness failures.
+func PortalProbe(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return false
+		return ctx.Err()
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	p := C.am_portal_new()
 	if p == nil {
-		return false
+		return errors.New("portal capture unavailable")
 	}
 	defer C.am_portal_free(p)
 	done := make(chan struct{})
@@ -43,7 +48,13 @@ func PortalAvailable(ctx context.Context) bool {
 		close(done)
 		<-cancelled
 	}()
-	return C.am_portal_probe(p) != 0 && ctx.Err() == nil
+	if C.am_portal_probe(p) == 0 {
+		if p.diagnostic != nil {
+			return errors.New(C.GoString(p.diagnostic))
+		}
+		return errors.New("portal capture unavailable")
+	}
+	return ctx.Err()
 }
 
 // RunPortal consumes one monitor explicitly selected through the desktop
@@ -78,6 +89,9 @@ func RunPortal(ctx context.Context, consume func(Frame) error) error {
 	if C.am_portal_open(p) == 0 {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if p.diagnostic != nil {
+			return errors.New(C.GoString(p.diagnostic))
 		}
 		return errors.New("screen sharing denied or unavailable")
 	}
@@ -136,4 +150,10 @@ func nativePortalFrameValid(w, h, stride, offset, size, maxSize int) bool {
 		return false
 	}
 	return C.am_frame_valid(C.uint32_t(w), C.uint32_t(h), C.int32_t(stride), C.uint32_t(offset), C.uint32_t(size), C.uint32_t(maxSize)) != 0
+}
+
+func nativeLoginClassify(expected, uid uint32, active, locked, remote int, kind string) int {
+	raw := C.CString(kind)
+	defer C.free(unsafe.Pointer(raw))
+	return int(C.am_test_login(C.guint32(expected), C.guint32(uid), C.int(active), C.int(locked), C.int(remote), raw))
 }

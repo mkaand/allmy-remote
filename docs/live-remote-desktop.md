@@ -126,3 +126,13 @@ data directory records UTC timestamps, fixed stage labels, output geometry and
 native capture HRESULTs; no credentials, image contents or network errors.
 Physical display disconnection is not guaranteed to work if Windows supplies
 no capturable output. No virtual display, wake-on-LAN or power plan changes.
+
+### Wayland user-service session discovery
+
+When the PID has no logind session and no inherited session ID exists, the
+agent enumerates the current UID's logind sessions and accepts exactly one
+active local unlocked Wayland login on a seat. Unknown, root, remote,
+locked or ambiguous matches fail closed; explicit session IDs are not
+substituted. The selected session remains pinned and checked during capture.
+Readiness failures appear as nonmodal status. Native portal consent is
+unchanged; persistent permission restoration is not implemented here.

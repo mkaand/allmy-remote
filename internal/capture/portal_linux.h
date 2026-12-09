@@ -24,6 +24,7 @@ typedef struct {
     gchar *session, *login_session, *owner;
     guint closed_sub, owner_sub;
     gboolean closed;
+    const gchar *diagnostic;
     struct pw_thread_loop *loop;
     struct pw_context *pw_context;
     struct pw_core *core;
@@ -148,57 +149,127 @@ static GVariant *am_request(am_portal *p, const gchar *method,
     return response.results;
 }
 
-// Only the active, local, unlocked graphical login of the current UID
-// may supply frames. Unknown state is a denial, not an optimistic fallback.
-static gboolean am_login_ok(am_portal *p) {
-    if (!p->system || !p->login_session) return FALSE;
-    GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
-        p->login_session, "org.freedesktop.DBus.Properties", "GetAll",
-        g_variant_new("(s)", "org.freedesktop.login1.Session"),
-        G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
-        500, p->cancel, NULL);
-    if (!reply) return FALSE;
-    GVariant *props;
-    g_variant_get(reply, "(@a{sv})", &props);
+// A candidate must be an active local Wayland login of this UID.
+// Locked candidates still count toward ambiguity, but cannot capture.
+static int am_login_classify(GVariant *props, guint32 expected_uid) {
     gboolean active = FALSE, locked = TRUE, remote = TRUE;
     const gchar *type = "";
     GVariant *user = g_variant_lookup_value(props, "User", G_VARIANT_TYPE("(uo)"));
     guint32 uid = (guint32)-1;
     const gchar *user_path = NULL;
     if (user) g_variant_get(user, "(u&o)", &uid, &user_path);
-    gboolean ok = g_variant_lookup(props, "Active", "b", &active) && active &&
-        g_variant_lookup(props, "LockedHint", "b", &locked) && !locked &&
-        g_variant_lookup(props, "Remote", "b", &remote) && !remote &&
-        g_variant_lookup(props, "Type", "&s", &type) && g_str_equal(type, "wayland") &&
-        uid == (guint32)getuid() && uid != 0;
     if (user) g_variant_unref(user);
+    if (!expected_uid || uid != expected_uid ||
+        !g_variant_lookup(props, "Active", "b", &active) ||
+        !g_variant_lookup(props, "LockedHint", "b", &locked) ||
+        !g_variant_lookup(props, "Remote", "b", &remote) ||
+        !g_variant_lookup(props, "Type", "&s", &type)) return -1;
+    if (!active || remote || !g_str_equal(type, "wayland")) return 0;
+    return locked ? 1 : 2;
+}
+
+static int am_login_at(am_portal *p, const gchar *path) {
+    if (!p->system || !path) return -1;
+    GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
+        path, "org.freedesktop.DBus.Properties", "GetAll",
+        g_variant_new("(s)", "org.freedesktop.login1.Session"),
+        G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
+        500, p->cancel, NULL);
+    if (!reply) return -1;
+    GVariant *props;
+    g_variant_get(reply, "(@a{sv})", &props);
+    int result = am_login_classify(props, (guint32)getuid());
     g_variant_unref(props);
     g_variant_unref(reply);
-    return ok;
+    return result;
+}
+
+// Keep the originally selected session pinned for the entire capture.
+static gboolean am_login_ok(am_portal *p) {
+    return am_login_at(p, p->login_session) == 2;
+}
+
+// GNOME may launch a GUI under the user service manager rather than a
+// login session scope. Only when neither PID nor inherited session ID
+// identifies a session, discover one unambiguous active local Wayland login.
+static gboolean am_discover_login(am_portal *p) {
+    GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
+        "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+        "ListSessions", NULL, G_VARIANT_TYPE("(a(susso))"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, p->cancel, NULL);
+    if (!reply) return FALSE;
+    GVariant *sessions = g_variant_get_child_value(reply, 0);
+    g_variant_unref(reply);
+    GVariantIter iter;
+    g_variant_iter_init(&iter, sessions);
+    const gchar *id, *name, *seat, *path;
+    guint32 uid;
+    unsigned checked = 0, candidates = 0;
+    gboolean valid = TRUE;
+    while (g_variant_iter_next(&iter, "(&su&s&s&o)", &id, &uid, &name, &seat, &path)) {
+        if (uid != (guint32)getuid()) continue;
+        if (++checked > 8 || g_cancellable_is_cancelled(p->cancel)) {
+            valid = FALSE;
+            break;
+        }
+        int classification = am_login_at(p, path);
+        if (classification < 0) { valid = FALSE; break; }
+        if (classification > 0) {
+            if (++candidates != 1 || classification != 2 || !*seat) {
+                valid = FALSE;
+                break;
+            }
+            p->login_session = g_strdup(path);
+        }
+    }
+    g_variant_unref(sessions);
+    if (!valid || candidates != 1 || !am_login_ok(p)) {
+        g_clear_pointer(&p->login_session, g_free);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static gboolean am_open_login(am_portal *p) {
+    p->diagnostic = "no eligible local Wayland session";
+    if (!getuid()) return FALSE;
     p->system = g_bus_get_sync(G_BUS_TYPE_SYSTEM, p->cancel, NULL);
     if (!p->system) return FALSE;
     GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
         "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
         "GetSessionByPID", g_variant_new("(u)", (guint32)getpid()),
         G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, p->cancel, NULL);
-    // GNOME may start desktop applications in the user service manager.
-    // In that case use the inherited session ID, still checking UID and
-    // all properties before every delivered frame.
     const gchar *id = g_getenv("XDG_SESSION_ID");
-    if (!reply && id && *id && strlen(id) < 128)
+    if (!reply && id && *id) {
+        if (strlen(id) >= 128) return FALSE;
         reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
             "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
             "GetSession", g_variant_new("(s)", id), G_VARIANT_TYPE("(o)"),
             G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, p->cancel, NULL);
-    if (!reply) return FALSE;
+        if (!reply) return FALSE; // never substitute an explicit invalid session
+    }
+    if (!reply) return am_discover_login(p);
     const gchar *path;
     g_variant_get(reply, "(&o)", &path);
     p->login_session = g_strdup(path);
     g_variant_unref(reply);
     return am_login_ok(p);
+}
+
+// Exercise the exact native session predicate without a live login bus.
+static int am_test_login(guint32 expected, guint32 uid, int active, int locked,
+                         int remote, const gchar *type) {
+    GVariantBuilder props;
+    g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&props, "{sv}", "User", g_variant_new("(uo)", uid, "/user"));
+    if (active >= 0) g_variant_builder_add(&props, "{sv}", "Active", g_variant_new_boolean(active));
+    if (locked >= 0) g_variant_builder_add(&props, "{sv}", "LockedHint", g_variant_new_boolean(locked));
+    if (remote >= 0) g_variant_builder_add(&props, "{sv}", "Remote", g_variant_new_boolean(remote));
+    if (type) g_variant_builder_add(&props, "{sv}", "Type", g_variant_new_string(type));
+    GVariant *value = g_variant_ref_sink(g_variant_builder_end(&props));
+    int result = am_login_classify(value, expected);
+    g_variant_unref(value);
+    return result;
 }
 
 static void am_core_error(void *data, uint32_t id, int seq, int res, const char *message) {
@@ -335,6 +406,7 @@ static void am_portal_cancel(am_portal *p) { g_cancellable_cancel(p->cancel); }
 
 static int am_portal_probe(am_portal *p) {
     if (!am_open_login(p)) return 0;
+    p->diagnostic = "ScreenCast portal unavailable";
     p->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, p->cancel, NULL);
     if (!p->bus) return 0;
     // Activate the service by reading its properties, then pin the unique
@@ -361,11 +433,16 @@ static int am_portal_probe(am_portal *p) {
         (g_variant_get_uint32(value) & 1u);
     g_variant_unref(value);
     g_variant_unref(reply);
-    return supported && am_login_ok(p);
+    if (!supported) return 0;
+    p->diagnostic = "local Wayland session unavailable";
+    if (!am_login_ok(p)) return 0;
+    p->diagnostic = NULL;
+    return 1;
 }
 
 static int am_portal_open(am_portal *p) {
     if (!am_portal_probe(p)) return 0;
+    p->diagnostic = "screen sharing denied or unavailable";
     GVariant *reply, *value;
     reply = g_dbus_connection_call_sync(p->bus, "org.freedesktop.DBus",
         "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
@@ -456,6 +533,7 @@ static int am_portal_open(am_portal *p) {
     if (fds) g_object_unref(fds);
     if (fd < 0) return 0;
     if (!am_alive(p)) { close(fd); return 0; }
+    p->diagnostic = "PipeWire capture unavailable";
     return am_pipewire(p, fd, node);
 }
 

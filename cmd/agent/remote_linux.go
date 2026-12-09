@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -33,10 +35,11 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 	offer := &linuxRemoteOffer{
 		ctx: ctx, cancel: cancel, ready: make(chan struct{}, 1),
 	}
+	var status string
 	publish(desktopEvent{kind: "remote-offer", remote: offer})
 	defer func() {
 		cancel()
-		publish(desktopEvent{kind: "remote-ended", remote: offer})
+		publish(desktopEvent{kind: "remote-ended", remote: offer, text: status})
 	}()
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
@@ -52,9 +55,16 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 	}
 	grant, err := request.Approve(ctx)
 	if err != nil {
+		status = "Connected; media grant failed."
 		return
 	}
-	_ = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, func() bool {
+	err = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, func() bool {
 		return ctx.Err() == nil
 	}, capture.RunPortal, secret)
+	if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		status = "Connected; remote view failed."
+		// Capture/transport error text is fixed by the native source and sender.
+		// Do not log arbitrary errors, identifiers, or credentials.
+		log.Print("remote view failed; check local session and portal")
+	}
 }

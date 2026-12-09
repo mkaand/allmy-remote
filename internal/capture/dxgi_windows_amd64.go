@@ -48,9 +48,18 @@ func (o *comObject) release() {
 	}
 }
 
+type dxgiError struct {
+	op   string
+	code uint32
+}
+
+func (e *dxgiError) Error() string {
+	return fmt.Sprintf("%s: HRESULT 0x%08x", e.op, e.code)
+}
+
 func hrError(op string, hr uintptr) error {
 	if uint32(hr)&0x80000000 != 0 {
-		return fmt.Errorf("%s: HRESULT 0x%08x", op, uint32(hr))
+		return &dxgiError{op: op, code: uint32(hr)}
 	}
 	return nil
 }
@@ -146,7 +155,7 @@ func primaryOutput(ctx context.Context, factory *comObject) (*comObject, *comObj
 		}
 		adapter.release()
 	}
-	return nil, nil, outputDesc{}, ErrUnsupported
+	return nil, nil, outputDesc{}, errNoPrimaryOutput
 }
 
 func findOutput(ctx context.Context, adapter *comObject) (*comObject, outputDesc, error) {

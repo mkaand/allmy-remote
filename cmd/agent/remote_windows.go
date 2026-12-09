@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"runtime"
 
@@ -88,11 +89,23 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 		if ctx.Err() != nil || !allowed() {
 			return context.Canceled
 		}
+		log := func(message string) { writeRemoteDiagnostic(u.path, message) }
+		log("remote_offer_accepted")
 		grant, err := request.Approve(ctx)
 		if err != nil {
+			log("media_grant_failed")
 			return err
 		}
-		return agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, runRemotePrimary, secret)
+		log("media_grant_ready")
+		err = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, allowed, func(captureCtx context.Context, consume func(capture.Frame) error) error {
+			return runRemotePrimary(captureCtx, allowed, u.displayEpoch.Load, consume, log)
+		}, secret)
+		if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			log("remote_session_failed")
+		} else {
+			log("remote_session_ended")
+		}
+		return err
 	})
 	if u.preview == nil || u.preview.remote == nil {
 		clear(secret)
@@ -101,7 +114,7 @@ func (u *nativeUI) requestRemoteView(parent context.Context, request agent.ViewR
 
 // The execution-state request is thread-scoped. Keep it on the capture
 // worker only, release it on every exit, and do not change the power plan.
-func runRemotePrimary(ctx context.Context, consume func(capture.Frame) error) error {
+func runRemotePrimary(ctx context.Context, allowed func() bool, epoch func() uint64, consume func(capture.Frame) error, report func(string)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	const continuous = 0x80000000
@@ -109,6 +122,9 @@ func runRemotePrimary(ctx context.Context, consume func(capture.Frame) error) er
 	state := kernel32.NewProc("SetThreadExecutionState")
 	if previous, _, _ := state.Call(continuous | displayRequired); previous != 0 {
 		defer state.Call(continuous)
+		report("display_request_ok")
+	} else {
+		report("display_request_failed")
 	}
-	return capture.RunPrimary(ctx, consume)
+	return capture.RunRecoveringPrimary(ctx, allowed, epoch, consume, report)
 }

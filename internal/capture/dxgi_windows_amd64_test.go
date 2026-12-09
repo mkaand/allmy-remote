@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -62,5 +63,47 @@ func TestCanceledRunDoesNotCapture(t *testing.T) {
 func TestHRESULT(t *testing.T) {
 	if hrError("test", 0) != nil || hrError("test", 1) != nil || hrError("test", 0x887a0026) == nil {
 		t.Fatal("incorrect HRESULT classification")
+	}
+}
+
+func TestRemoteRecoveryClassification(t *testing.T) {
+	for _, err := range []error{errNoPrimaryOutput, errTopologyChanged, errFirstFrame, hrError("AcquireNextFrame", 0x887a0026)} {
+		if !recoverableDXGI(err) {
+			t.Fatal("expected recoverable capture failure", err)
+		}
+	}
+	for _, err := range []error{ErrProtected, ErrUnsupported, context.Canceled, hrError("DuplicateOutput", 0x80070005)} {
+		if recoverableDXGI(err) {
+			t.Fatal("unexpected retry", err)
+		}
+	}
+}
+
+func TestRemoteRecoveryBoundAndConsumerFailure(t *testing.T) {
+	attempts := 0
+	allowed := func() bool { return true }
+	report := func(string) {}
+	err := recoverCapture(context.Background(), allowed, func(context.Context) (bool, error) {
+		attempts++
+		return true, errTopologyChanged
+	}, report, time.Nanosecond)
+	if attempts != 4 || !errors.Is(err, errTopologyChanged) {
+		t.Fatal("recovery must be bounded", attempts, err)
+	}
+	attempts = 0
+	err = recoverCapture(context.Background(), allowed, func(context.Context) (bool, error) {
+		attempts++
+		return false, errTopologyChanged
+	}, report, time.Nanosecond)
+	if attempts != 1 || !errors.Is(err, errTopologyChanged) {
+		t.Fatal("consumer error must not retry", attempts, err)
+	}
+	attempts = 0
+	err = recoverCapture(context.Background(), func() bool { return false }, func(context.Context) (bool, error) {
+		attempts++
+		return true, errFirstFrame
+	}, report, time.Nanosecond)
+	if attempts != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal("capture gate must prevent recovery", attempts, err)
 	}
 }

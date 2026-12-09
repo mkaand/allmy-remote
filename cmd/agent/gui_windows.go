@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
@@ -104,6 +105,7 @@ type nativeUI struct {
 	remoteOffer                *remoteUIOffer
 	remotePrompt               bool
 	remoteIcon                 uintptr
+	displayEpoch               atomic.Uint64
 }
 
 var currentUI *nativeUI

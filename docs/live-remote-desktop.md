@@ -113,3 +113,16 @@ Thumbnails survive refresh/restart and are accessible only through authenticated
 media-enabled requests. Revocation hides and removes the saved thumbnail.
 Unlike transport ciphertext, these deliberately retained thumbnails are
 readable by the trusted self-hosted server and its storage administrator.
+
+### Windows DXGI recovery
+
+The remote-only capture worker re-enumerates the primary output on display
+change, selected recoverable DXGI HRESULTs, missing primary output, or a
+five-second initial-frame deadline. At most four attempts occur per authorized
+session, with a cancellable 500 ms delay. Consumer/transport failures, protected
+content, lock, suspend and revocation do not restart capture. The normal local
+diagnostic path is unchanged. A bounded 64 KiB capture.log in the local agent
+data directory records UTC timestamps, fixed stage labels, output geometry and
+native capture HRESULTs; no credentials, image contents or network errors.
+Physical display disconnection is not guaranteed to work if Windows supplies
+no capturable output. No virtual display, wake-on-LAN or power plan changes.

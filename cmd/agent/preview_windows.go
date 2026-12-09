@@ -366,6 +366,7 @@ func (u *nativeUI) openPreview() {
 // Desktop/session safety gates remain.
 func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
 	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
+		writeRemoteDiagnostic(u.path, "remote_preview_gate_unavailable")
 		return
 	}
 	u.openCapture(parent, run)
@@ -523,8 +524,15 @@ func previewProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		case 0x0011, 0x0016: // query/end session
 			u.stopPreview()
 			return 1
-		case 0x02b1, 0x007e: // session change, display change
+		case 0x02b1: // session change
 			u.stopPreview()
+			return 0
+		case 0x007e: // display change
+			if p.remote == nil {
+				u.stopPreview()
+			} else {
+				u.displayEpoch.Add(1)
+			}
 			return 0
 		case 0x0218: // WM_POWERBROADCAST
 			if wparam == 0 || wparam == 4 || wparam == 7 || wparam == 18 {

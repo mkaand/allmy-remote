@@ -91,3 +91,26 @@ These are implementation components, not a deployed unit: verify the actual
 systemd 255 socket activation and credential sandbox on the target before
 shipping service configuration. No agent provider selection or migration
 has been enabled. Core CI covers Go compilation and tests.
+
+## Explicit provider selection and staged migration
+
+Root-owned /etc/allmy-remote/credentials/<desktop-uid>.mode (0644) selects
+migration-v1 or broker-v1, with a final newline. Missing configuration
+retains the legacy keyring provider. Invalid configuration fails closed.
+A migration marker prevents normal agent launch; migrate-credentials imports
+the existing enrollment and verifies exact identity before transferring the
+one-use restore token. No automatic provider switch or keyring deletion.
+Only after the operator verifies the migration should root select broker-v1.
+After a successful broker-backed connection, finalize-credentials verifies
+the exact legacy identity before deleting it. Run these commands under the
+exclusive agent lock, with the legacy keyring accessible during provisioning.
+Until finalization, a rollback copy remains in the legacy keyring; revoke
+the device server-side if unpairing or abandoning a migration. Do not switch
+back to legacy automatically. An ambiguous restore transfer may require
+renewed native permission; never restore a potentially consumed token.
+Broker mode uses bounded passive retries and a secure-storage retry action,
+never the Unlock keyring action. A broker storage failure does not fall
+back to interactive portal consent. A valid native portal grant may still
+require compositor consent; this is not a native capture replacement.
+The systemd unit, installer, provisioning, end-to-end migration and actual
+TPM-backed startup are not yet verified. Keep this PR in draft.

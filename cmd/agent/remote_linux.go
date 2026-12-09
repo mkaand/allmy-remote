@@ -77,6 +77,9 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 		restore, storageErr := takeLinuxRestore(captureCtx, state)
 		if storageErr != nil {
 			log.Printf("media ref=%s stage=linux_restore_unavailable", ref)
+			if credentialMode == modeBroker {
+				return &capture.PortalStageError{Stage: "protected screen permission unavailable"}
+			}
 			err = capture.RunPortal(captureCtx, consumeFrame)
 		} else {
 			err = capture.RunPortalPersistent(captureCtx, restore, func(next string) {

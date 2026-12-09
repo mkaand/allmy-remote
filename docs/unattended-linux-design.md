@@ -66,3 +66,14 @@ References:
 - https://manpages.ubuntu.com/manpages/noble/man1/grdctl.1.html
 - https://github.com/GNOME/gnome-remote-desktop/blob/main/docs/configuration.md
 - https://extensions.gnome.org/extension/615/appindicator-support/
+
+## Local protocol implementation
+
+The development branch now has an independent encrypted vault and a bounded
+Unix-domain protocol with kernel peer UID verification in both directions.
+It exposes only get/import/clear and save/take restore operations, validates
+canonical enrollment through the existing agent State contract, and serves
+one request per connection. Tests cover identity binding, token consumption,
+wrong peer UID and malformed/oversize messages. It is not installed or
+selected by the agent. Service activation, root-owned socket path validation,
+TPM key provisioning, and crash-consistent migration remain deployment gates.

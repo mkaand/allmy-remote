@@ -304,10 +304,10 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       </div>
       <p id="enroll-info" hidden={!enrollInfo}>Generate a single-use grant for an authorized agent or mock client. Valid for five minutes.</p>
       <form onSubmit={enroll}>
-        <label htmlFor="device-name">Device name</label>
-        <div className="form-row"><input id="device-name" required maxLength={96} value={name}
-          onChange={e => setName(e.target.value)} placeholder="My test device" />
-          <button className="primary" type="submit" disabled={busy || !name.trim()}>Generate grant</button></div>
+        <label className="sr-only" htmlFor="device-name">Device name</label>
+        <div className="form-row enroll-row"><input id="device-name" required maxLength={96} value={name}
+          onChange={e => setName(e.target.value)} placeholder="Device name" />
+          <button className="primary" type="submit" disabled={busy || !name.trim()}>Add</button></div>
       </form>
       {grant && seconds > 0 && <div className="grant">
         <label htmlFor="grant-code">Enrollment grant</label>
@@ -319,8 +319,8 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       </div>}
     </section>
     <section aria-labelledby="devices-title">
-      <div className="section-head"><div><h2 id="devices-title">Devices</h2><p>Live registry · refreshes every 10 seconds while visible</p></div>
-        <button onClick={() => { setRevealEpoch(n => n + 1); void refresh(); }}>Refresh</button></div>
+      <div className="section-head devices-heading"><h2 id="devices-title">Devices</h2>
+        <button title="Auto-refreshes every 10 seconds while visible" onClick={() => { setRevealEpoch(n => n + 1); void refresh(); }}>Refresh</button></div>
       {error && <p className="error panel" role="alert">{error}{devices !== null ? " Displayed data may be stale." : ""}</p>}
       {devices === null ? <p role="status">Loading devices…</p> : devices.length === 0 ?
         <div className="panel empty"><h3>No devices enrolled</h3><p>Generate a grant to connect an authorized agent.</p></div> :

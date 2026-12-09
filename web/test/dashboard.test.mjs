@@ -240,8 +240,21 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await enrollInfo.click();
     assert.equal(await enrollInfo.getAttribute("aria-expanded"), "false");
     assert.equal(await enrollDescription.isVisible(), false);
+    for (const width of [320,390,834,1280]) {
+      await page.setViewportSize({width,height:844});
+      assert.ok(await page.locator(".enroll-row").evaluate(node => {
+        const input = node.querySelector("input").getBoundingClientRect();
+        const button = node.querySelector("button").getBoundingClientRect();
+        return button.left >= input.right && Math.abs(button.top-input.top) < 2 && button.height >= 44;
+      }), "compact enrollment row at " + width);
+      assert.ok(await page.locator(".devices-heading").evaluate(node => {
+        const heading = node.querySelector("h2").getBoundingClientRect();
+        const button = node.querySelector("button").getBoundingClientRect();
+        return button.left >= heading.right && Math.abs((heading.top+heading.bottom)-(button.top+button.bottom)) < 4;
+      }), "compact devices heading at " + width);
+    }
     await page.getByLabel("Device name", { exact: true }).fill("Mock acceptance device");
-    await page.getByRole("button", { name: "Generate grant" }).click();
+    await page.getByRole("button", { name: "Add" }).click();
     const grantInput = page.getByLabel("Enrollment grant", { exact: true });
     await grantInput.waitFor();
     const grant = await grantInput.inputValue();
@@ -378,7 +391,8 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.ok(await card.evaluate(node => {
       const screen = node.querySelector(".remote-screen").getBoundingClientRect();
       const overview = node.querySelector(".device-overview").getBoundingClientRect();
-      return screen.width >= overview.width - 2;
+      const canvas = node.querySelector(".remote-screen canvas").getBoundingClientRect();
+      return screen.width >= overview.width - 2 && Math.abs(canvas.width / canvas.height - 2) < .03;
     }), "active phone viewer must use full card width");
     await card.getByRole("button",{name:"Expand",exact:true}).click();
     assert.equal(await page.locator(".remote-expanded").count(),1);
@@ -389,6 +403,7 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     assert.equal(viewerAcks,1,"viewer must acknowledge only processed frame");
     assert.equal(viewerStops,1,"explicit Stop must terminate session");
     await card.getByAltText("Last desktop thumbnail").waitFor();
+    await page.waitForFunction(() => { const img = document.querySelector(".last-desktop img"); return img?.complete && img.naturalWidth === 32 && Math.abs(img.clientWidth / img.clientHeight - 2) < .04; });
     assert.equal(thumbnailWrites,1,"one rendered thumbnail, no idle capture");
     assert.ok(thumbnailBody && thumbnailBody.length <= 128 * 1024);
     await page.waitForFunction(() => { const img = document.querySelector(".last-desktop img"); return img?.complete && img.naturalWidth === 32 && img.naturalHeight === 16; });

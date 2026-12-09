@@ -12,6 +12,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -207,4 +210,31 @@ func Call(ctx context.Context, path string, serverUID uint32, request Request) (
 		return Response{}, ErrUnavailable
 	}
 	return response, nil
+}
+
+// SocketPath is fixed by provisioning, never taken from a user-controlled
+// configuration or environment variable.
+func SocketPath(uid uint32) string {
+	return "/run/allmy-remote-credentials/" + strconv.FormatUint(uint64(uid), 10) + ".sock"
+}
+
+// CallProvisioned is the production transport boundary. Root controls the
+// socket directory, and the system manager creates the per-user socket.
+func CallProvisioned(ctx context.Context, request Request) (Response, error) {
+	uid := uint32(os.Geteuid())
+	if uid == 0 {
+		return Response{}, ErrUnavailable
+	}
+	path := SocketPath(uid)
+	for _, dir := range []string{"/run", filepath.Dir(path)} {
+		var st syscall.Stat_t
+		if syscall.Lstat(dir, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Mode&0022 != 0 {
+			return Response{}, ErrUnavailable
+		}
+	}
+	var st syscall.Stat_t
+	if syscall.Lstat(path, &st) != nil || st.Uid != uid || st.Mode&syscall.S_IFMT != syscall.S_IFSOCK || st.Mode&0777 != 0600 {
+		return Response{}, ErrUnavailable
+	}
+	return Call(ctx, path, 0, request)
 }

@@ -77,3 +77,17 @@ one request per connection. Tests cover identity binding, token consumption,
 wrong peer UID and malformed/oversize messages. It is not installed or
 selected by the agent. Service activation, root-owned socket path validation,
 TPM key provisioning, and crash-consistent migration remain deployment gates.
+
+## Broker entry point
+
+The Linux-only cmd/credential-broker entry point expects a canonical
+non-root desktop UID, a different unprivileged service UID, one inherited
+systemd socket, the systemd credentials directory with a 32-byte vault-key,
+and a private state directory. It never invokes systemd-creds, opens TPM
+devices, accepts a plaintext key argument, or creates a network listener.
+CallProvisioned checks the root-controlled runtime directories, exact
+per-user socket type/ownership/mode, and root peer UID before sending secrets.
+These are implementation components, not a deployed unit: verify the actual
+systemd 255 socket activation and credential sandbox on the target before
+shipping service configuration. No agent provider selection or migration
+has been enabled. Core CI covers Go compilation and tests.

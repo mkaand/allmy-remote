@@ -207,6 +207,11 @@ jobs:
       - name: Linux amd64 agent build
         run: |
           set -euo pipefail
+          # Container UID and runner workspace ownership can differ. Trust
+          # only this checkout, then verify the exact workflow revision.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git status --porcelain >/dev/null
           version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
           test "$(./allmy-agent --version)" = "v$version"

@@ -144,5 +144,5 @@ func runRemotePrimary(ctx context.Context, allowed func() bool, epoch func() uin
 		}
 	}
 	report("display_ready_state=" + states[displayState()%4])
-	return capture.RunRecoveringPrimary(ctx, allowed, epoch, consume, report)
+	return capture.RunResilientPrimary(ctx, allowed, epoch, func() bool { return displayState() == 1 }, consume, report)
 }

@@ -148,3 +148,24 @@ no screen names, tokens or D-Bus paths are logged. Server media lifecycle and
 agent grant logs use a truncated domain-separated SHA-256 correlation label,
 never the raw session ID. Missing-record agent-stop remains forbidden.
 Portal persistence and unattended credential storage are not changed here.
+
+## Windows display-off GDI fallback
+
+The remote agent keeps DXGI primary capture and bounded recovery. If no frame
+was delivered, the terminal error is DuplicateOutput E_ACCESSDENIED, the
+console display is reported off, topology is unchanged, and the existing
+authorized local desktop gate still passes, it may use ordinary GDI BitBlt
+(SRCCOPY | CAPTUREBLT) on the primary screen. A reusable top-down 32-bit DIB,
+GdiFlush, per-thread DPI awareness and existing frame/encoder bounds apply.
+No fallback follows protected-content signals, delivered frames, transport
+errors, revoked sessions or topology changes. OS capture exclusions remain
+authoritative. GDI does not independently report protected-content masking,
+cannot prove freshness from a static image, and rejects a fully black first
+frame. GDI does not add cursor capture. The existing JPEG quality and maximum
+10 fps are unchanged; actual throughput is device-dependent.
+
+Hardware basis: a 60-second full-size GDI transfer experiment completed
+209 transfers with 208 matching control-pixel samples at 2560x1440 while
+the monitor was reported physically off. This does not prove every pixel,
+10 fps, or end-to-end production streaming. The fallback requires real
+device acceptance before claiming the monitor-off issue resolved.

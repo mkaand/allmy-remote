@@ -5,7 +5,11 @@
 #include <gio/gunixfdlist.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
+#if __has_include(<spa/param/buffers.h>)
 #include <spa/param/buffers.h>
+#else
+#include <spa/param/param.h> // PipeWire 0.3.48 (Ubuntu 22.04)
+#endif
 #include <spa/pod/builder.h>
 #include <stdint.h>
 #include <string.h>

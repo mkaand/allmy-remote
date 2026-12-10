@@ -174,8 +174,16 @@ jobs:
   linux-agent:
     name: Linux agent checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    container: ubuntu:22.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Build baseline bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git build-essential libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev pkg-config xvfb xauth
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -183,10 +191,14 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Native build dependencies
+      - name: Credential provisioning policy checks
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev pkg-config xvfb xauth
+          bash -n deploy/credentials/provision-broker.sh
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 yes no)" = tpm
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 no no)" = host
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 249 no yes)" = legacy
+          if bash deploy/credentials/provision-broker.sh --test-selection 249 no no; then exit 1; fi
+          if bash deploy/credentials/provision-broker.sh --test-selection 246 no yes; then exit 1; fi
       - name: Linux agent tests
         run: |
           go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture
@@ -195,6 +207,11 @@ jobs:
       - name: Linux amd64 agent build
         run: |
           set -euo pipefail
+          # Container UID and runner workspace ownership can differ. Trust
+          # only this checkout, then verify the exact workflow revision.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git status --porcelain >/dev/null
           version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
           test "$(./allmy-agent --version)" = "v$version"

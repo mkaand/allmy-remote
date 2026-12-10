@@ -51,3 +51,19 @@ unattended viewing until a supported path is verified.
 
 References: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html
 and https://www.freedesktop.org/software/systemd/man/250/systemd.exec.html
+
+## Fresh provisioning utility
+
+`deploy/credentials/provision-broker.sh --fresh UID VERIFIED_ARTIFACT_DIR`
+installs the three binaries and per-UID credential broker from a separately
+authenticated, root-staged release. The administrator must explicitly confirm
+the user has no prior AllMy enrollment. The tool verifies local checksums,
+requires runtime libraries already installed, chooses TPM or host protection
+on new modern systemd installations, and requires `--allow-legacy-key` for
+systemd 247–249. It refuses existing keys, accounts, vaults or conflicting
+shared files. It selects broker-v1 only after successful real socket activation
+and an empty-vault request by the desktop UID. On a partial failure it leaves
+unselected provisioning for administrator review rather than destroying state.
+Do not use this tool for existing devices, upgrade, or migration. The full
+graphical installer and automated runtime dependency installation are not
+implemented. Actual systemd host provisioning tests are still required.

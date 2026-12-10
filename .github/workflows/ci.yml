@@ -191,6 +191,14 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
+      - name: Credential provisioning policy checks
+        run: |
+          bash -n deploy/credentials/provision-broker.sh
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 yes no)" = tpm
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 no no)" = host
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 249 no yes)" = legacy
+          if bash deploy/credentials/provision-broker.sh --test-selection 249 no no; then exit 1; fi
+          if bash deploy/credentials/provision-broker.sh --test-selection 246 no yes; then exit 1; fi
       - name: Linux agent tests
         run: |
           go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture

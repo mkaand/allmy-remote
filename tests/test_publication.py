@@ -3,11 +3,13 @@ import hashlib
 import json
 import pathlib
 import sys
+import subprocess
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from publish_preview import MANIFEST_TYPES, manifest_identity, publish_aliases, previous_sequence, IMAGE
+from publish_preview import (MANIFEST_TYPES, manifest_identity, publish_aliases,
+                             previous_sequence, IMAGE, Registry, push_staging)
 from verify_release import SOURCE, check_image, expected, require_classic_store
 
 REV = "a" * 40
@@ -78,6 +80,74 @@ class PublicationTests(unittest.TestCase):
         headers["Content-Type"] = "application/vnd.oci.image.index.v1+json"
         with self.assertRaises(RuntimeError):
             manifest_identity(body, headers)
+
+    @patch("publish_preview.time.sleep")
+    @patch("publish_preview.current_master", return_value=REV)
+    @patch("publish_preview.subprocess.run")
+    def test_push_retries_only_unknown_blob(self, run, master, sleep):
+        run.side_effect = [subprocess.CompletedProcess([], 1, "unknown blob\n"),
+                           subprocess.CompletedProcess([], 0, "abcd: Pushed\n")]
+        push_staging("ci-1-1", REV)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(master.call_count, 2)
+        sleep.assert_called_once_with(15)
+        self.assertEqual(run.call_args_list[0].args, run.call_args_list[1].args)
+
+    @patch("publish_preview.time.sleep")
+    @patch("publish_preview.current_master", return_value=REV)
+    @patch("publish_preview.subprocess.run")
+    def test_push_retry_exhaustion(self, run, master, sleep):
+        run.return_value = subprocess.CompletedProcess([], 1, "unknown blob\n")
+        with self.assertRaisesRegex(RuntimeError, "Staging push failed"):
+            push_staging("ci-1-1", REV)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [15, 45])
+
+    @patch("publish_preview.time.sleep")
+    @patch("publish_preview.current_master", return_value=REV)
+    @patch("publish_preview.subprocess.run")
+    def test_push_non_blob_failure_is_not_retried(self, run, master, sleep):
+        run.return_value = subprocess.CompletedProcess([], 1, "denied: permission denied")
+        with self.assertRaisesRegex(RuntimeError, "Staging push failed"):
+            push_staging("ci-1-1", REV)
+        run.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("publish_preview.time.sleep")
+    @patch("publish_preview.current_master", side_effect=[REV, "d" * 40])
+    @patch("publish_preview.subprocess.run")
+    def test_push_retry_stops_on_new_master(self, run, master, sleep):
+        run.return_value = subprocess.CompletedProcess([], 1, "unknown blob")
+        with self.assertRaisesRegex(RuntimeError, "Master changed"):
+            push_staging("ci-1-1", REV)
+        run.assert_called_once()
+
+    @patch("publish_preview.time.sleep")
+    @patch("publish_preview.current_master", return_value=REV)
+    @patch("publish_preview.subprocess.run")
+    def test_push_timeout_is_not_retried(self, run, master, sleep):
+        run.side_effect = subprocess.TimeoutExpired(["docker", "push"], 180)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            push_staging("ci-1-1", REV)
+        run.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("publish_preview.http")
+    def test_blob_availability_before_aliases(self, http):
+        layer = "sha256:" + "d" * 64
+        body = json.dumps({"config": {"digest": ID}, "layers": [{"digest": layer}]}).encode()
+        candidate = (*CANDIDATE[:3], body)
+        registry = Registry("synthetic-token")
+        http.side_effect = [(200, {"Docker-Content-Digest": ID}, b""),
+                            (200, {"Docker-Content-Digest": layer}, b"")]
+        registry.check_blobs(candidate)
+        self.assertEqual(http.call_count, 2)
+        self.assertEqual([call.args[0] for call in http.call_args_list], ["HEAD", "HEAD"])
+        for status, headers in ((404, {}), (307, {}), (200, {"Docker-Content-Digest": layer})):
+            http.side_effect = None
+            http.return_value = (status, headers, b"")
+            with self.subTest(status=status, headers=headers), self.assertRaises(RuntimeError):
+                registry.check_blobs(candidate)
 
     def test_discovery_last_and_retry(self):
         registry, anon, events = self.registries()

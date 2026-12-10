@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,6 +20,7 @@ MANIFEST_TYPES = (
     "application/vnd.docker.distribution.manifest.v2+json",
 )
 MAX_MANIFEST = 1024 * 1024
+PUSH_RETRY_DELAYS = (15, 45)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -89,6 +91,20 @@ class Registry:
             require(ref == digest, "Requested digest mismatch")
         return digest, config, media_type, body
 
+    def check_blobs(self, candidate):
+        # HEAD verifies registry availability, not a download/hash of each blob.
+        # Never follow redirects with registry credentials or log response data.
+        value = json.loads(candidate[3])
+        digests = list(dict.fromkeys([value["config"]["digest"]] +
+                                     [layer["digest"] for layer in value["layers"]]))
+        for digest in digests:
+            require(DIGEST.fullmatch(digest), "Invalid blob digest")
+            status, headers, _ = http("HEAD", "/v2/" + REPO + "/blobs/" + digest, self.headers)
+            print("GHCR_BLOB_CHECK digest=" + digest + " status=" + str(status), flush=True)
+            require(status == 200, "Registry blob availability not verified (HTTP " + str(status) + ")")
+            reported = headers.get("Docker-Content-Digest")
+            require(reported is None or reported == digest, "Registry blob digest mismatch")
+
     def put(self, tag, candidate):
         digest, _, media_type, body = candidate
         status, headers, _ = http("PUT", "/v2/" + REPO + "/manifests/" + tag,
@@ -101,6 +117,32 @@ def current_master():
     value = subprocess.check_output(["git", "ls-remote", "origin", "refs/heads/master"], text=True, timeout=30).split()
     require(len(value) == 2 and value[1] == "refs/heads/master", "Cannot establish current master")
     return value[0]
+
+
+def push_staging(staging, revision):
+    # Retry only the explicit registry missing-blob failure, on the same
+    # staging ref. Other failures and timeouts remain fail-closed.
+    ref = IMAGE + ":" + staging
+    for attempt in range(len(PUSH_RETRY_DELAYS) + 1):
+        require(current_master() == revision, "Master changed; staging push stopped")
+        result = subprocess.run(["docker", "push", ref], check=False, timeout=180,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+        lines = [line.strip().lower() for line in (result.stdout or "").splitlines()]
+        missing_blob = any(line in {"unknown blob", "blob unknown to registry",
+                                    "error: unknown blob", "error: blob unknown to registry"}
+                           for line in lines)
+        pushed = sum(bool(re.fullmatch(r"[0-9a-f]+: pushed", line)) for line in lines)
+        existing = sum(bool(re.fullmatch(r"[0-9a-f]+: layer already exists", line)) for line in lines)
+        # Do not echo arbitrary registry/CLI output or credentials.
+        print(f"GHCR_STAGE_PUSH attempt={attempt + 1} exit={result.returncode} "
+              f"pushed_layers={pushed} existing_layers={existing} "
+              f"unknown_blob={int(missing_blob)}", flush=True)
+        if result.returncode == 0:
+            return
+        if not missing_blob or attempt == len(PUSH_RETRY_DELAYS):
+            raise RuntimeError("Staging push failed; discovery unchanged")
+        time.sleep(PUSH_RETRY_DELAYS[attempt])
 
 
 def same_image(registry, ref, candidate):
@@ -187,11 +229,13 @@ def main():
             # A run/attempt-specific staging tag allows first-time package
             # creation without touching any immutable alias or discovery tag.
             subprocess.run(["docker", "tag", image_id, IMAGE + ":" + staging], check=True, timeout=30)
-            subprocess.run(["docker", "push", IMAGE + ":" + staging], check=True, timeout=180)
+            print("GHCR_STAGE_CONFIG " + image_id, flush=True)
+            push_staging(staging, identity["revision"])
             registry = Registry(token(actor, secret))
             candidate = registry.get(staging)
             require(candidate is not None and candidate[1] == image_id, "Published config differs from tested image")
             same_image(registry, candidate[0], candidate)
+            registry.check_blobs(candidate)
             try:
                 anonymous = Registry(token())
                 same_image(anonymous, candidate[0], candidate)

@@ -128,10 +128,12 @@ def push_staging(staging, revision):
         result = subprocess.run(["docker", "push", ref], check=False, timeout=180,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, errors="replace")
-        output = result.stdout or ""
-        missing_blob = bool(re.search(r"(?im)^\\s*(?:(?:error|denied):\\s*)?(?:unknown blob|blob unknown to registry)\\s*$", output))
-        pushed = len(re.findall(r"(?m)^[0-9a-f]+: Pushed\\s*$", output))
-        existing = len(re.findall(r"(?m)^[0-9a-f]+: Layer already exists\\s*$", output))
+        lines = [line.strip().lower() for line in (result.stdout or "").splitlines()]
+        missing_blob = any(line in {"unknown blob", "blob unknown to registry",
+                                    "error: unknown blob", "error: blob unknown to registry"}
+                           for line in lines)
+        pushed = sum(bool(re.fullmatch(r"[0-9a-f]+: pushed", line)) for line in lines)
+        existing = sum(bool(re.fullmatch(r"[0-9a-f]+: layer already exists", line)) for line in lines)
         # Do not echo arbitrary registry/CLI output or credentials.
         print(f"GHCR_STAGE_PUSH attempt={attempt + 1} exit={result.returncode} "
               f"pushed_layers={pushed} existing_layers={existing} "

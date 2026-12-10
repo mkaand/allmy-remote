@@ -186,3 +186,11 @@ func nativeLoginClassify(expected, uid uint32, active, locked, remote int, kind 
 	defer C.free(unsafe.Pointer(raw))
 	return int(C.am_test_login(C.guint32(expected), C.guint32(uid), C.int(active), C.int(locked), C.int(remote), raw))
 }
+
+func nativePortalBackendLost(name, oldOwner, newOwner string) bool {
+	n, o, v := C.CString(name), C.CString(oldOwner), C.CString(newOwner)
+	defer C.free(unsafe.Pointer(n))
+	defer C.free(unsafe.Pointer(o))
+	defer C.free(unsafe.Pointer(v))
+	return C.am_backend_lost(n, o, v) != 0
+}

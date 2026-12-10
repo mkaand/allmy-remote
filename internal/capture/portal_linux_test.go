@@ -55,7 +55,8 @@ func TestPortalLoginEligibility(t *testing.T) {
 		{"locked", 1000, 1000, 1, 1, 0, "wayland", 1},
 		{"inactive", 1000, 1000, 0, 0, 0, "wayland", 0},
 		{"remote", 1000, 1000, 1, 0, 1, "wayland", 0},
-		{"x11", 1000, 1000, 1, 0, 0, "x11", 0},
+		{"x11", 1000, 1000, 1, 0, 0, "x11", 2},
+		{"tty", 1000, 1000, 1, 0, 0, "tty", 0},
 		{"wrong uid", 1000, 1001, 1, 0, 0, "wayland", -1},
 		{"root", 0, 0, 1, 0, 0, "wayland", -1},
 		{"unknown lock", 1000, 1000, 1, -1, 0, "wayland", -1},
@@ -76,5 +77,15 @@ func TestPersistentPortalRejectsInvalidState(t *testing.T) {
 	}
 	if err := RunPortalPersistent(context.Background(), "", nil, func(Frame) error { return nil }); err == nil {
 		t.Fatal("missing persistence callback accepted")
+	}
+}
+
+func TestPortalBackendLoss(t *testing.T) {
+	const backend = "org.freedesktop.impl.portal.desktop.gnome"
+	if !nativePortalBackendLost(backend, ":1.2", "") ||
+		!nativePortalBackendLost(backend, ":1.2", ":1.3") ||
+		nativePortalBackendLost(backend, "", ":1.2") ||
+		nativePortalBackendLost("org.example.Other", ":1.2", "") {
+		t.Fatal("incorrect backend owner-loss classification")
 	}
 }

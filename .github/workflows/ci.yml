@@ -174,8 +174,16 @@ jobs:
   linux-agent:
     name: Linux agent checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    container: ubuntu:22.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Build baseline bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git build-essential libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev pkg-config xvfb xauth
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -183,10 +191,6 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev pkg-config xvfb xauth
       - name: Linux agent tests
         run: |
           go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture

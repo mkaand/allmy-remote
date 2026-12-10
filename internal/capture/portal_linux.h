@@ -22,8 +22,9 @@ typedef struct {
     GCancellable *cancel;
     GDBusConnection *bus, *system;
     gchar *session, *login_session, *owner, *restore_token;
-    guint closed_sub, owner_sub;
-    gboolean closed;
+    guint closed_sub, owner_sub, backend_sub;
+    guint32 portal_version;
+    gboolean closed, backend_lost;
     const gchar *diagnostic;
     struct pw_thread_loop *loop;
     struct pw_context *pw_context;
@@ -88,6 +89,29 @@ static void am_closed_cb(GDBusConnection *connection, const gchar *sender,
     ((am_portal *)data)->closed = TRUE;
 }
 
+// A compositor backend disappearing during a request cannot be treated as
+// consent or success. Conservatively terminate if any desktop portal backend
+// loses its owner; never restart system services or reissue consent.
+static gboolean am_backend_lost(const gchar *name, const gchar *old_owner,
+                                const gchar *new_owner) {
+    return g_str_has_prefix(name, "org.freedesktop.impl.portal.desktop.") &&
+           *old_owner && !g_str_equal(old_owner, new_owner);
+}
+
+static void am_backend_cb(GDBusConnection *connection, const gchar *sender,
+                           const gchar *path, const gchar *interface,
+                           const gchar *signal, GVariant *args, gpointer data) {
+    (void)connection; (void)sender; (void)path; (void)interface; (void)signal;
+    if (!g_variant_is_of_type(args, G_VARIANT_TYPE("(sss)"))) return;
+    const gchar *name, *old_owner, *new_owner;
+    g_variant_get(args, "(&s&s&s)", &name, &old_owner, &new_owner);
+    if (am_backend_lost(name, old_owner, new_owner)) {
+        am_portal *p = data;
+        p->backend_lost = TRUE;
+        p->closed = TRUE;
+    }
+}
+
 static void am_pump(am_portal *p) {
     while (g_main_context_pending(p->context))
         g_main_context_iteration(p->context, FALSE);
@@ -109,6 +133,8 @@ static void am_close_object(am_portal *p, const gchar *path, const gchar *interf
 
 // Subscribe to the predictable Request path before invoking the method,
 // avoiding the early-Response race. Older unpredictable handles are rejected.
+static gboolean am_login_ok(am_portal *p);
+
 static GVariant *am_request(am_portal *p, const gchar *method,
                             const gchar *token, GVariant *parameters) {
     p->diagnostic = method;
@@ -139,10 +165,27 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         g_variant_unref(reply);
     }
     gint64 deadline = g_get_monotonic_time() + 45000000;
+    gint64 next_login_check = g_get_monotonic_time();
     while (matched && !response.done && am_alive(p) &&
            g_get_monotonic_time() < deadline) {
+        if (g_get_monotonic_time() >= next_login_check) {
+            if (!am_login_ok(p)) {
+                p->closed = TRUE;
+                p->diagnostic = "local graphical session ended";
+                break;
+            }
+            next_login_check = g_get_monotonic_time() + 1000000;
+        }
         g_usleep(10000);
     }
+    if (p->backend_lost) p->diagnostic = "desktop portal backend disappeared";
+    else if (!p->closed && matched && !response.done &&
+             !g_cancellable_is_cancelled(p->cancel))
+        p->diagnostic = "desktop portal response timeout";
+    else if (response.done && response.code == 1)
+        p->diagnostic = "screen sharing canceled by portal";
+    else if (response.done && response.code != 0)
+        p->diagnostic = "screen sharing denied or unavailable";
     if (!matched || !response.done || !am_alive(p)) {
         am_close_object(p, path, "org.freedesktop.portal.Request");
         if (response.results) g_variant_unref(response.results);
@@ -156,7 +199,7 @@ static GVariant *am_request(am_portal *p, const gchar *method,
     return response.results;
 }
 
-// A candidate must be an active local Wayland login of this UID.
+// A candidate must be an active local graphical login of this UID.
 // Locked candidates still count toward ambiguity, but cannot capture.
 static int am_login_classify(GVariant *props, guint32 expected_uid) {
     gboolean active = FALSE, locked = TRUE, remote = TRUE;
@@ -171,7 +214,7 @@ static int am_login_classify(GVariant *props, guint32 expected_uid) {
         !g_variant_lookup(props, "LockedHint", "b", &locked) ||
         !g_variant_lookup(props, "Remote", "b", &remote) ||
         !g_variant_lookup(props, "Type", "&s", &type)) return -1;
-    if (!active || remote || !g_str_equal(type, "wayland")) return 0;
+    if (!active || remote || (!g_str_equal(type, "wayland") && !g_str_equal(type, "x11"))) return 0;
     return locked ? 1 : 2;
 }
 
@@ -198,7 +241,7 @@ static gboolean am_login_ok(am_portal *p) {
 
 // GNOME may launch a GUI under the user service manager rather than a
 // login session scope. Only when neither PID nor inherited session ID
-// identifies a session, discover one unambiguous active local Wayland login.
+// identifies a session, discover one unambiguous active local graphical login.
 static gboolean am_discover_login(am_portal *p) {
     GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
         "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
@@ -238,7 +281,7 @@ static gboolean am_discover_login(am_portal *p) {
 }
 
 static gboolean am_open_login(am_portal *p) {
-    p->diagnostic = "no eligible local Wayland session";
+    p->diagnostic = "no eligible local graphical session";
     if (!getuid()) return FALSE;
     p->system = g_bus_get_sync(G_BUS_TYPE_SYSTEM, p->cancel, NULL);
     if (!p->system) return FALSE;
@@ -425,8 +468,9 @@ static int am_portal_probe(am_portal *p) {
     if (!reply) return 0;
     GVariant *value;
     g_variant_get(reply, "(v)", &value);
-    gboolean supported = g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) &&
-        g_variant_get_uint32(value) >= 4;
+    p->portal_version = g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ?
+        g_variant_get_uint32(value) : 0;
+    gboolean supported = p->portal_version >= 1;
     g_variant_unref(value);
     g_variant_unref(reply);
     if (!supported) return 0;
@@ -441,7 +485,7 @@ static int am_portal_probe(am_portal *p) {
     g_variant_unref(value);
     g_variant_unref(reply);
     if (!supported) return 0;
-    p->diagnostic = "local Wayland session unavailable";
+    p->diagnostic = "local graphical session unavailable";
     if (!am_login_ok(p)) return 0;
     p->diagnostic = NULL;
     return 1;
@@ -464,6 +508,10 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
         "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
         "/org/freedesktop/DBus", AM_PORTAL, G_DBUS_SIGNAL_FLAGS_NONE,
         am_closed_cb, p, NULL);
+    p->backend_sub = g_dbus_connection_signal_subscribe(p->bus,
+        "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+        "/org/freedesktop/DBus", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        am_backend_cb, p, NULL);
 
     GVariantBuilder options;
     gchar *token = am_token(), *session_token = am_token();
@@ -498,7 +546,11 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
     g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(1));
     g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
-    g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(persist ? 2 : 0));
+    // Persistence was added in ScreenCast v4. Older portals still support
+    // explicitly authorized capture, but cannot restore a prior selection.
+    persist = persist && p->portal_version >= 4;
+    if (p->portal_version >= 4)
+        g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(persist ? 2 : 0));
     if (persist && restore && *restore)
         g_variant_builder_add(&options, "{sv}", "restore_token", g_variant_new_string(restore));
     g_message("allmy capture portal persist=%d restore_present=%d", persist, restore && *restore);
@@ -591,6 +643,7 @@ static void am_portal_free(am_portal *p) {
     am_close_object(p, p->session, "org.freedesktop.portal.Session");
     if (p->closed_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->closed_sub);
     if (p->owner_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->owner_sub);
+    if (p->backend_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->backend_sub);
     am_pump(p);
     if (p->bus) g_object_unref(p->bus);
     if (p->system) g_object_unref(p->system);

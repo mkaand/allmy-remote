@@ -64,7 +64,7 @@ func PortalProbe(ctx context.Context) error {
 // The caller must additionally cancel on loss of its visible Stop control.
 // It never falls back to an unrestricted PipeWire connection or X11 capture.
 func RunPortal(ctx context.Context, consume func(Frame) error) error {
-	return runPortal(ctx, "", nil, consume)
+	return runPortal(ctx, nil, nil, consume)
 }
 
 // PortalStageError contains a fixed native failure stage, never backend text.
@@ -73,15 +73,89 @@ type PortalStageError struct{ Stage string }
 func (e *PortalStageError) Error() string { return "screen sharing failed: " + e.Stage }
 
 // RunPortalPersistent requests OS-authorized persistent monitor selection.
-// The caller consumes the old token and saves only the replacement.
-func RunPortalPersistent(ctx context.Context, restore string, save func(string), consume func(Frame) error) error {
-	if save == nil || len(restore) > 4096 || !utf8.ValidString(restore) || strings.ContainsRune(restore, 0) {
+// Take is called only after native preparation and only on supporting portals.
+// A false persistence flag allows the caller's existing nonpersistent path.
+// Save receives only a portal-issued replacement or a token proven not sent.
+func RunPortalPersistent(ctx context.Context, take func(context.Context) (string, bool, error), save func(context.Context, string) error, consume func(Frame) error) error {
+	if take == nil || save == nil {
 		return errors.New("invalid portal restore state")
 	}
-	return runPortal(ctx, restore, save, consume)
+	return runPortal(ctx, take, save, consume)
 }
 
-func runPortal(ctx context.Context, restore string, save func(string), consume func(Frame) error) error {
+type portalStartResult struct {
+	replacement string
+	dispatched  bool
+}
+
+func validPortalRestore(token string) bool {
+	return len(token) <= 4096 && utf8.ValidString(token) && !strings.ContainsRune(token, 0)
+}
+
+// Credential operations have a short independent deadline so a viewer
+// disconnect does not lose an acknowledged take or a received replacement.
+// This never extends the lifetime of screen capture itself.
+func portalStorageContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
+}
+
+func portalSetup(ctx context.Context, take func(context.Context) (string, bool, error), save func(context.Context, string) error,
+	prepare func() (bool, error), start func(string, bool) (portalStartResult, error), connect func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	supported, err := prepare()
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var restore string
+	var persist bool
+	if supported && take != nil {
+		storageCtx, cancel := portalStorageContext(ctx)
+		restore, persist, err = take(storageCtx)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !validPortalRestore(restore) || (!persist && restore != "") {
+			return errors.New("invalid portal restore state")
+		}
+	}
+
+	var result portalStartResult
+	if err = ctx.Err(); err == nil {
+		result, err = start(restore, persist)
+	}
+	// Never return a token to storage after a D-Bus dispatch attempt:
+	// the portal may already have consumed it, even if no reply arrived.
+	next := result.replacement
+	if next == "" && !result.dispatched {
+		next = restore
+	}
+	if next != "" {
+		if !persist || !validPortalRestore(next) {
+			return errors.New("invalid portal restore state")
+		}
+		storageCtx, cancel := portalStorageContext(ctx)
+		saveErr := save(storageCtx, next)
+		cancel()
+		if saveErr != nil {
+			return &PortalStageError{Stage: "protected screen permission save failed"}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return connect()
+}
+
+func runPortal(ctx context.Context, take func(context.Context) (string, bool, error), save func(context.Context, string) error, consume func(Frame) error) error {
 	if consume == nil || ctx.Err() != nil {
 		return errors.New("portal capture unavailable")
 	}
@@ -106,19 +180,7 @@ func runPortal(ctx context.Context, restore string, save func(string), consume f
 		close(done)
 		<-cancelled
 	}()
-	raw := C.CString(restore)
-	defer C.free(unsafe.Pointer(raw))
-	var persist C.int
-	if save != nil {
-		persist = 1
-	}
-	opened := C.am_portal_open(p, raw, persist)
-	// A valid Start can rotate the one-use token even if opening PipeWire
-	// subsequently fails. Persist the replacement, never the old token.
-	if save != nil && p.restore_token != nil && ctx.Err() == nil {
-		save(C.GoString(p.restore_token))
-	}
-	if opened == 0 {
+	stageError := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -126,6 +188,36 @@ func runPortal(ctx context.Context, restore string, save func(string), consume f
 			return &PortalStageError{Stage: C.GoString(p.diagnostic)}
 		}
 		return &PortalStageError{Stage: "portal unavailable"}
+	}
+	err := portalSetup(ctx, take, save, func() (bool, error) {
+		if C.am_portal_prepare(p) == 0 {
+			return false, stageError()
+		}
+		return p.portal_version >= 4, nil
+	}, func(restore string, persist bool) (portalStartResult, error) {
+		raw := C.CString(restore)
+		defer C.free(unsafe.Pointer(raw))
+		var mode C.int
+		if persist {
+			mode = 1
+		}
+		started := C.am_portal_start(p, raw, mode)
+		result := portalStartResult{dispatched: p.select_dispatched != 0}
+		if p.restore_token != nil {
+			result.replacement = C.GoString(p.restore_token)
+		}
+		if started == 0 {
+			return result, stageError()
+		}
+		return result, nil
+	}, func() error {
+		if C.am_portal_connect(p) == 0 {
+			return stageError()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	var pixels []byte
 	defer func() { clear(pixels) }()

@@ -4,6 +4,8 @@ package capture
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -70,13 +72,98 @@ func TestPortalLoginEligibility(t *testing.T) {
 }
 
 func TestPersistentPortalRejectsInvalidState(t *testing.T) {
+	save := func(context.Context, string) error { return nil }
+	take := func(context.Context) (string, bool, error) { return "", true, nil }
+	consume := func(Frame) error { return nil }
+	if err := RunPortalPersistent(context.Background(), nil, save, consume); err == nil {
+		t.Fatal("missing take callback accepted")
+	}
+	if err := RunPortalPersistent(context.Background(), take, nil, consume); err == nil {
+		t.Fatal("missing save callback accepted")
+	}
 	for _, restore := range []string{"bad\x00token", string([]byte{0xff})} {
-		if err := RunPortalPersistent(context.Background(), restore, func(string) {}, func(Frame) error { return nil }); err == nil {
+		if validPortalRestore(restore) {
 			t.Fatal("invalid restore state accepted")
 		}
 	}
-	if err := RunPortalPersistent(context.Background(), "", nil, func(Frame) error { return nil }); err == nil {
-		t.Fatal("missing persistence callback accepted")
+}
+
+func TestPortalRestoreLifecycle(t *testing.T) {
+	failure := errors.New("synthetic failure")
+	for _, tc := range []struct {
+		name                                                                                                   string
+		unsupported, prepareFail, takeFail, cancelTake, cancelStart, startFail, dispatched, saveFail, pipeFail bool
+		replacement                                                                                            string
+		want                                                                                                   []string
+		wantErr                                                                                                bool
+	}{
+		{name: "prepare failure preserves token", prepareFail: true, want: []string{"prepare"}, wantErr: true},
+		{name: "legacy portal leaves token untouched", unsupported: true, want: []string{"prepare", "start:", "connect"}},
+		{name: "take failure", takeFail: true, want: []string{"prepare", "take"}, wantErr: true},
+		{name: "cancel after take restores unsent", cancelTake: true, want: []string{"prepare", "take", "save:old"}, wantErr: true},
+		{name: "pre-dispatch failure", startFail: true, want: []string{"prepare", "take", "start:old", "save:old"}, wantErr: true},
+		{name: "ambiguous dispatch never replays", startFail: true, dispatched: true, want: []string{"prepare", "take", "start:old"}, wantErr: true},
+		{name: "replacement before PipeWire", dispatched: true, replacement: "new", want: []string{"prepare", "take", "start:old", "save:new", "connect"}},
+		{name: "PipeWire failure preserves replacement", dispatched: true, replacement: "new", pipeFail: true, want: []string{"prepare", "take", "start:old", "save:new", "connect"}, wantErr: true},
+		{name: "canceled Start response saves replacement", dispatched: true, replacement: "new", cancelStart: true, startFail: true, want: []string{"prepare", "take", "start:old", "save:new"}, wantErr: true},
+		{name: "save failure stops setup", dispatched: true, replacement: "new", saveFail: true, want: []string{"prepare", "take", "start:old", "save:new"}, wantErr: true},
+		{name: "no replacement after dispatch", dispatched: true, want: []string{"prepare", "take", "start:old", "connect"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var events []string
+			err := portalSetup(ctx, func(storageCtx context.Context) (string, bool, error) {
+				events = append(events, "take")
+				if tc.takeFail {
+					return "", false, failure
+				}
+				if tc.cancelTake {
+					cancel()
+				}
+				if storageCtx.Err() != nil {
+					t.Fatal("storage context canceled")
+				}
+				return "old", true, nil
+			}, func(storageCtx context.Context, token string) error {
+				events = append(events, "save:"+token)
+				if storageCtx.Err() != nil {
+					t.Fatal("storage context canceled")
+				}
+				if tc.saveFail {
+					return failure
+				}
+				return nil
+			}, func() (bool, error) {
+				events = append(events, "prepare")
+				if tc.prepareFail {
+					return false, failure
+				}
+				return !tc.unsupported, nil
+			}, func(token string, persist bool) (portalStartResult, error) {
+				events = append(events, "start:"+token)
+				if persist == tc.unsupported {
+					t.Fatal("unexpected persistence mode")
+				}
+				result := portalStartResult{replacement: tc.replacement, dispatched: tc.dispatched}
+				if tc.cancelStart {
+					cancel()
+				}
+				if tc.startFail {
+					return result, failure
+				}
+				return result, nil
+			}, func() error {
+				events = append(events, "connect")
+				if tc.pipeFail {
+					return failure
+				}
+				return nil
+			})
+			if (err != nil) != tc.wantErr || !reflect.DeepEqual(events, tc.want) {
+				t.Fatalf("events=%v error=%v; want %v, error=%v", events, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }
 

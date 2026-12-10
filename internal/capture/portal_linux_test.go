@@ -91,11 +91,11 @@ func TestPersistentPortalRejectsInvalidState(t *testing.T) {
 func TestPortalRestoreLifecycle(t *testing.T) {
 	failure := errors.New("synthetic failure")
 	for _, tc := range []struct {
-		name string
+		name                                                                                                   string
 		unsupported, prepareFail, takeFail, cancelTake, cancelStart, startFail, dispatched, saveFail, pipeFail bool
-		replacement string
-		want []string
-		wantErr bool
+		replacement                                                                                            string
+		want                                                                                                   []string
+		wantErr                                                                                                bool
 	}{
 		{name: "prepare failure preserves token", prepareFail: true, want: []string{"prepare"}, wantErr: true},
 		{name: "legacy portal leaves token untouched", unsupported: true, want: []string{"prepare", "start:", "connect"}},

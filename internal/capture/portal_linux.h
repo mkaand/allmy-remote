@@ -127,12 +127,19 @@ static gboolean am_alive(am_portal *p) {
            p->bus && !g_dbus_connection_is_closed(p->bus);
 }
 
-static void am_close_object(am_portal *p, const gchar *path, const gchar *interface) {
-    if (!p->bus || !path || !p->owner) return;
-    GVariant *reply = g_dbus_connection_call_sync(p->bus, p->owner, path,
-        interface, "Close", NULL, G_VARIANT_TYPE_UNIT,
-        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, NULL);
-    if (reply) g_variant_unref(reply);
+// A private message-bus connection owns exactly one capture lifetime.
+// The portal Session contract treats client disappearance as closing all
+// its sessions. Avoid issuing overlapping Request.Close and Session.Close
+// against a backend that is still processing Start or has already crashed.
+static GDBusConnection *am_private_bus(GCancellable *cancel) {
+    gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, cancel, NULL);
+    if (!address) return NULL;
+    GDBusConnection *bus = g_dbus_connection_new_for_address_sync(address,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
+        NULL, cancel, NULL);
+    g_free(address);
+    if (bus) g_dbus_connection_set_exit_on_close(bus, FALSE);
+    return bus;
 }
 
 // Subscribe to the predictable Request path before invoking the method,
@@ -142,6 +149,10 @@ static gboolean am_login_ok(am_portal *p);
 static GVariant *am_request(am_portal *p, const gchar *method,
                             const gchar *token, GVariant *parameters) {
     p->diagnostic = method;
+    if (!am_alive(p) || !am_login_ok(p)) {
+        g_variant_unref(g_variant_ref_sink(parameters));
+        return NULL;
+    }
     g_message("allmy capture portal stage=%s begin", method);
     const gchar *unique = g_dbus_connection_get_unique_name(p->bus);
     if (!unique || unique[0] != ':') {
@@ -165,7 +176,7 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         const gchar *actual;
         g_variant_get(reply, "(&o)", &actual);
         matched = g_str_equal(actual, path);
-        if (!matched) am_close_object(p, actual, "org.freedesktop.portal.Request");
+        // An unexpected request handle is never followed; private bus teardown cancels it.
         g_variant_unref(reply);
     }
     gint64 deadline = g_get_monotonic_time() + 45000000;
@@ -190,15 +201,17 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         p->diagnostic = "screen sharing canceled by portal";
     else if (response.done && response.code != 0)
         p->diagnostic = "screen sharing denied or unavailable";
-    if (!matched || !response.done || !am_alive(p)) {
-        am_close_object(p, path, "org.freedesktop.portal.Request");
-        if (response.results) g_variant_unref(response.results);
-        response.results = NULL;
-    }
+    gboolean accepted = matched && response.done && response.code == 0 &&
+                        am_alive(p) && am_login_ok(p);
+    if (!accepted) p->closed = TRUE;
     g_message("allmy capture portal stage=%s matched=%d response=%d code=%u closed=%d canceled=%d",
         method, matched, response.done, response.code, p->closed, g_cancellable_is_cancelled(p->cancel));
     g_dbus_connection_signal_unsubscribe(p->bus, sub);
     am_pump(p);
+    if (!accepted || !am_alive(p)) {
+        if (response.results) g_variant_unref(response.results);
+        response.results = NULL;
+    }
     g_free(path);
     return response.results;
 }
@@ -461,7 +474,7 @@ static void am_portal_cancel(am_portal *p) { g_cancellable_cancel(p->cancel); }
 static int am_portal_probe(am_portal *p) {
     if (!am_open_login(p)) return 0;
     p->diagnostic = "ScreenCast portal unavailable";
-    p->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, p->cancel, NULL);
+    p->bus = am_private_bus(p->cancel);
     if (!p->bus) return 0;
     // Activate the service by reading its properties, then pin the unique
     // bus owner for all requests and signals.
@@ -581,7 +594,7 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
         g_variant_unref(props);
     }
     if (streams) g_variant_unref(streams);
-    if (valid && persist) {
+    if (valid && persist && am_alive(p) && am_login_ok(p)) {
         const gchar *next = NULL;
         if (g_variant_lookup(results, "restore_token", "&s", &next) && next && *next && strlen(next) <= 4096)
             p->restore_token = g_strdup(next);
@@ -644,12 +657,16 @@ static void am_portal_free(am_portal *p) {
     if (p->core) pw_core_disconnect(p->core);
     if (p->pw_context) pw_context_destroy(p->pw_context);
     if (p->loop) pw_thread_loop_destroy(p->loop);
-    am_close_object(p, p->session, "org.freedesktop.portal.Session");
+    // Disconnect the isolated client once, including an incomplete Start.
     if (p->closed_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->closed_sub);
     if (p->owner_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->owner_sub);
     if (p->backend_sub) g_dbus_connection_signal_unsubscribe(p->bus, p->backend_sub);
     am_pump(p);
-    if (p->bus) g_object_unref(p->bus);
+    if (p->bus) {
+        g_dbus_connection_close_sync(p->bus, NULL, NULL);
+        am_pump(p);
+        g_object_unref(p->bus);
+    }
     if (p->system) g_object_unref(p->system);
     g_free(p->session);
     g_free(p->login_session);

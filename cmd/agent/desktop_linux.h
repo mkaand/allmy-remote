@@ -8,12 +8,12 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry, *grant_label;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
-static GtkWidget *menu_remote_stop;
+static GtkWidget *menu_remote_stop, *remote_stop_button, *remote_notice, *x11_consent;
 static gboolean remote_active;
 static AppIndicator *indicator;
 static GSettings *system_settings;
@@ -68,6 +68,10 @@ static void update_tray(void) {
         startup_pending = FALSE;
         if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
     }
+    if (remote_active && !ready) {
+        gtk_widget_show(window);
+        gtk_window_deiconify(GTK_WINDOW(window));
+    }
     if (ready && hide_intent && auto_hide_ready) {
         gtk_widget_hide(window);
     } else if (!ready && !startup_pending && !gtk_widget_get_visible(window)) {
@@ -89,6 +93,12 @@ static void indicator_connection(AppIndicator *item, gboolean connected, gpointe
     (void)item; (void)data;
     indicator_connected = connected;
     update_tray();
+}
+static gboolean window_state(GtkWidget *widget, GdkEventWindowState *event, gpointer data) {
+    (void)widget; (void)data;
+    if (remote_active && !tray_ready() && (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED))
+        queue_action(ACTION_REMOTE_STOP);
+    return FALSE;
 }
 static GtkWidget *add_button(GtkWidget *box, const char *label, int action) {
     GtkWidget *button = gtk_button_new_with_label(label);
@@ -134,6 +144,7 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_window_set_default_size(GTK_WINDOW(window), 480, 540);
     gtk_window_set_icon_name(GTK_WINDOW(window), "computer");
     g_signal_connect(window, "delete-event", G_CALLBACK(close_window), NULL);
+    g_signal_connect(window, "window-state-event", G_CALLBACK(window_state), NULL);
     gtk_widget_add_events(window, GDK_BUTTON_PRESS_MASK | GDK_KEY_PRESS_MASK);
     g_signal_connect(window, "button-press-event", G_CALLBACK(window_interaction), NULL);
     g_signal_connect(window, "key-press-event", G_CALLBACK(window_interaction), NULL);
@@ -154,6 +165,10 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_label_set_xalign(GTK_LABEL(status), 0.0);
     gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
     gtk_box_pack_start(GTK_BOX(box), status, FALSE, FALSE, 4);
+    remote_notice = add_label(box, "REMOTE VIEW ACTIVE");
+    remote_stop_button = add_button(box, "Stop remote view", ACTION_REMOTE_STOP);
+    gtk_widget_set_no_show_all(remote_notice, TRUE);
+    gtk_widget_set_no_show_all(remote_stop_button, TRUE);
     add_label(box, "HTTPS server");
     server_entry = gtk_entry_new();
     gtk_entry_set_max_length(GTK_ENTRY(server_entry), 512);
@@ -178,6 +193,10 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     startup = gtk_check_button_new_with_label("Start with Linux (current user)");
     gtk_box_pack_start(GTK_BOX(box), startup, FALSE, FALSE, 0);
     g_signal_connect(startup, "toggled", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_STARTUP));
+    x11_consent = gtk_check_button_new_with_label("Allow native X11 remote viewing (this enrollment)");
+    gtk_box_pack_start(GTK_BOX(box), x11_consent, FALSE, FALSE, 0);
+    g_signal_connect(x11_consent, "toggled", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_X11_CONSENT));
+    gtk_widget_set_no_show_all(x11_consent, TRUE);
     hide_button = add_button(box, "Minimize to tray", ACTION_HIDE);
     add_label(box, "Appearance");
     theme = gtk_combo_box_text_new();
@@ -250,6 +269,8 @@ static void desktop_set_state(int ready, int paired, int busy, int connected) {
     gtk_widget_set_sensitive(disconnect_button, connected);
     gtk_widget_set_sensitive(unpair_button, ready && paired && !busy);
     gtk_widget_set_sensitive(startup, ready && paired && !busy);
+    gtk_widget_set_visible(x11_consent, ready && paired && g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") == 0);
+    gtk_widget_set_sensitive(x11_consent, ready && paired && !busy);
     gtk_widget_set_sensitive(menu_connect, ready && paired && !busy);
     gtk_widget_set_sensitive(menu_disconnect, connected);
     auto_hide_ready = ready && paired && connected;
@@ -267,6 +288,20 @@ static void desktop_set_startup(int enabled) {
     updating = FALSE;
 }
 static int desktop_startup(void) { return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(startup)); }
+static void desktop_set_x11_consent(int enabled) {
+    updating = TRUE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(x11_consent), enabled);
+    updating = FALSE;
+}
+static int desktop_x11_consent(void) { return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(x11_consent)); }
+static int desktop_confirm_x11(void) {
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,
+        GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+        "Allow this enrollment to view the native X11 primary display without a per-session portal prompt? Only an active unlocked local session is eligible. Revoke by disconnecting and disabling this preference.");
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    return response == GTK_RESPONSE_OK;
+}
 static const char *desktop_theme(void) { return gtk_combo_box_get_active_id(GTK_COMBO_BOX(theme)); }
 static void desktop_apply_theme(const char *mode) {
     gboolean dark = g_strcmp0(mode, "dark") == 0;
@@ -316,6 +351,13 @@ static void desktop_wake(void) { g_main_context_wakeup(g_main_context_default())
 static int desktop_remote_open(void) {
     if (remote_active) return 0;
     remote_active = TRUE;
+    gtk_widget_show(remote_notice);
+    gtk_widget_show(remote_stop_button);
+    if (!tray_ready()) {
+        gtk_widget_show(window);
+        gtk_window_deiconify(GTK_WINDOW(window));
+        gtk_window_present(GTK_WINDOW(window));
+    }
     gtk_widget_set_sensitive(menu_remote_stop, TRUE);
     if (indicator) app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ATTENTION);
     desktop_set_status("Connected; remote view active.");
@@ -324,6 +366,8 @@ static int desktop_remote_open(void) {
 static void desktop_remote_close(void) {
     if (!remote_active) return;
     remote_active = FALSE;
+    gtk_widget_hide(remote_notice);
+    gtk_widget_hide(remote_stop_button);
     gtk_widget_set_sensitive(menu_remote_stop, FALSE);
     if (indicator) app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
     desktop_set_status("Connected; presence active.");

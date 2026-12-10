@@ -164,8 +164,12 @@ func runLinuxDesktop(auto bool) error {
 		desktopStatus("Connecting…")
 		refresh()
 		s := state
+		x11Consent := linuxX11Consent(s)
 		go func() {
 			probeErr := capture.PortalProbe(work)
+			if x11Consent && capture.X11Available(work) {
+				probeErr = nil
+			}
 			report := func(message string) {
 				if message == "Connected; heartbeat only." {
 					if probeErr != nil {
@@ -220,6 +224,7 @@ func runLinuxDesktop(auto bool) error {
 					keyringErr = event.err
 					ready = event.err == nil
 					state = event.state
+					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
 					if event.err != nil {
 						desktopStatus(event.err.Error())
 						C.desktop_show()
@@ -257,6 +262,7 @@ func runLinuxDesktop(auto bool) error {
 						desktopStatus(event.err.Error())
 					} else {
 						state = event.state
+						C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
 						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
 						desktopStatus("Paired; disconnected.")
 					}
@@ -268,6 +274,7 @@ func runLinuxDesktop(auto bool) error {
 						desktopStatus(event.err.Error())
 					} else {
 						state = agent.State{}
+						C.desktop_set_x11_consent(0)
 						startupEnabled = false
 						startupErr = nil
 						C.desktop_set_startup(0)
@@ -385,6 +392,9 @@ func runLinuxDesktop(auto bool) error {
 							err = setLinuxStartup(false)
 						}
 						if err == nil {
+							err = setLinuxX11Consent(current, false)
+						}
+						if err == nil {
 							err = clearLinuxEnrollment()
 						}
 						publish(desktopEvent{kind: "unpaired", err: err})
@@ -414,6 +424,16 @@ func runLinuxDesktop(auto bool) error {
 			case C.ACTION_SYSTEM_THEME:
 				if mode == "auto" {
 					desktopApplyTheme(mode)
+				}
+			case C.ACTION_X11_CONSENT:
+				enabled := C.desktop_x11_consent() != 0
+				if !ready || busy || !state.Valid() || (enabled && C.desktop_confirm_x11() == 0) {
+					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
+					continue
+				}
+				if err := setLinuxX11Consent(state, enabled); err != nil {
+					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
+					desktopStatus("Could not save native X11 consent.")
 				}
 			case C.ACTION_REMOTE_STOP:
 				stopRemote()

@@ -6,7 +6,7 @@ Ubuntu 22.04/24.04/26.04, Zorin, Mint and Kubuntu are acceptance targets,
 not guaranteed supported distributions. A functioning graphical session,
 matching runtime libraries and ScreenCast portal backend are required for
 viewing. X11 and Wayland are accepted through the same OS-authorized portal;
-there is no unrestricted X11 fallback. Portal versions 1–3 may require a
+native X11 capture is separately opt-in, never a fallback from a portal denial. Portal versions 1–3 may require a
 native picker each session; v4+ can persist permission if the compositor
 grants it. The agent fails closed on lock, remote login, cancellation,
 backend disappearance or rejection. It does not restart system services
@@ -67,3 +67,28 @@ unselected provisioning for administrator review rather than destroying state.
 Do not use this tool for existing devices, upgrade, or migration. The full
 graphical installer and automated runtime dependency installation are not
 implemented. Actual systemd host provisioning tests are still required.
+
+## Native X11 and isolated portal lifetime
+
+The native X11 route is opt-in on the local GUI while disconnected. Consent
+is bound to the enrollment identity; unpair removes it. The agent verifies
+the logind session type, active/unlocked local seat, exact local Display,
+Unix socket transport, primary monitor geometry and supported BGRx format.
+It captures with XCB GetImage (not XShm), never via Xwayland. Monitor changes,
+session loss, cancellation or a consumer error end capture. Unsupported
+configurations retain the ordinary portal route. No input capability is
+requested or enabled. The desktop runtime also needs libxcb-randr0.
+
+Each portal attempt has a private session-bus client. Disconnect cancels
+its session by the documented portal lifetime contract; no competing
+Request.Close/Session.Close calls are sent after an unfinished Start.
+A newly granted token may be saved even if opening PipeWire fails.
+This is lifecycle hardening, not a demonstrated fix for GNOME 46.2 crashes.
+RemoteDesktop portal input permissions are deferred to the Remote Input
+phase; GNOME Desktop Sharing is not silently enabled.
+
+The agent retains AppIndicator / StatusNotifier for working tray hosts.
+A visible main-window capture notice and Stop button remain available if
+the host disappears. A missing desktop tray host cannot be created by a
+StatusNotifierItem; no shell extensions are enabled or installed by the agent.
+The actual Wayland monitor-off issue remains an acceptance blocker.

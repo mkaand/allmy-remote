@@ -85,8 +85,8 @@ class PublicationTests(unittest.TestCase):
     @patch("publish_preview.current_master", return_value=REV)
     @patch("publish_preview.subprocess.run")
     def test_push_retries_only_unknown_blob(self, run, master, sleep):
-        run.side_effect = [subprocess.CompletedProcess([], 1, "unknown blob\\n"),
-                           subprocess.CompletedProcess([], 0, "abcd: Pushed\\n")]
+        run.side_effect = [subprocess.CompletedProcess([], 1, "unknown blob\n"),
+                           subprocess.CompletedProcess([], 0, "abcd: Pushed\n")]
         push_staging("ci-1-1", REV)
         self.assertEqual(run.call_count, 2)
         self.assertEqual(master.call_count, 2)
@@ -97,7 +97,7 @@ class PublicationTests(unittest.TestCase):
     @patch("publish_preview.current_master", return_value=REV)
     @patch("publish_preview.subprocess.run")
     def test_push_retry_exhaustion(self, run, master, sleep):
-        run.return_value = subprocess.CompletedProcess([], 1, "unknown blob\\n")
+        run.return_value = subprocess.CompletedProcess([], 1, "unknown blob\n")
         with self.assertRaisesRegex(RuntimeError, "Staging push failed"):
             push_staging("ci-1-1", REV)
         self.assertEqual(run.call_count, 3)

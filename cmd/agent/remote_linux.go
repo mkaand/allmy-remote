@@ -65,7 +65,6 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 		return ctx.Err() == nil
 	}, func(captureCtx context.Context, consume func(capture.Frame) error) error {
 		first := true
-		log.Printf("media ref=%s stage=linux_portal_begin", ref)
 		consumeFrame := func(frame capture.Frame) error {
 			if first {
 				log.Printf("media ref=%s stage=linux_first_frame", ref)
@@ -73,6 +72,14 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 			}
 			return consume(frame)
 		}
+		// Native X11 is a separately approved route, never a fallback
+		// from a failed or denied Wayland portal. Select before touching
+		// any one-use portal restore token.
+		if linuxX11Consent(state) && capture.X11Available(captureCtx) {
+			log.Printf("media ref=%s stage=linux_x11_begin", ref)
+			return capture.RunX11Primary(captureCtx, consumeFrame)
+		}
+		log.Printf("media ref=%s stage=linux_portal_begin", ref)
 		var err error
 		restore, storageErr := takeLinuxRestore(captureCtx, state)
 		if storageErr != nil {

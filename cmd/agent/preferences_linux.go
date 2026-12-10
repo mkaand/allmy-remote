@@ -4,11 +4,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/mkaand/allmy-remote/internal/agent"
 	"golang.org/x/sys/unix"
 )
 
@@ -165,4 +168,48 @@ func setLinuxStartup(enabled bool) error {
 		return err
 	}
 	return writeLinuxConfig(path, entry)
+}
+
+func x11ConsentValue(state agent.State) string {
+	// Local policy is scoped to an enrollment, never a reusable secret.
+	sum := sha256.Sum256([]byte(state.Origin + "\n" + state.ID))
+	return fmt.Sprintf("x11-v1:%x\n", sum)
+}
+
+func x11ConsentPath() (string, error) {
+	dir, err := linuxConfigRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "allmy-remote", "x11-consent"), nil
+}
+
+func linuxX11Consent(state agent.State) bool {
+	path, err := x11ConsentPath()
+	if err != nil || !state.Valid() {
+		return false
+	}
+	data, err := readOwnedFile(path, 128)
+	return err == nil && string(data) == x11ConsentValue(state)
+}
+
+func setLinuxX11Consent(state agent.State, enabled bool) error {
+	path, err := x11ConsentPath()
+	if err != nil {
+		return err
+	}
+	if _, err := readOwnedFile(path, 128); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !enabled {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !state.Valid() {
+		return errors.New("valid enrollment required")
+	}
+	return writeLinuxConfig(path, []byte(x11ConsentValue(state)))
 }

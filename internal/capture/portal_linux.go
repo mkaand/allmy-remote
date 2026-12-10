@@ -112,7 +112,13 @@ func runPortal(ctx context.Context, restore string, save func(string), consume f
 	if save != nil {
 		persist = 1
 	}
-	if C.am_portal_open(p, raw, persist) == 0 {
+	opened := C.am_portal_open(p, raw, persist)
+	// A valid Start can rotate the one-use token even if opening PipeWire
+	// subsequently fails. Persist the replacement, never the old token.
+	if save != nil && p.restore_token != nil && ctx.Err() == nil {
+		save(C.GoString(p.restore_token))
+	}
+	if opened == 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -120,9 +126,6 @@ func runPortal(ctx context.Context, restore string, save func(string), consume f
 			return &PortalStageError{Stage: C.GoString(p.diagnostic)}
 		}
 		return &PortalStageError{Stage: "portal unavailable"}
-	}
-	if save != nil && p.restore_token != nil && ctx.Err() == nil {
-		save(C.GoString(p.restore_token))
 	}
 	var pixels []byte
 	defer func() { clear(pixels) }()

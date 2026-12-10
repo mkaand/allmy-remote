@@ -200,7 +200,9 @@ jobs:
           test "$(./allmy-agent --version)" = "v$version"
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote ./cmd/agent
           test "$(./allmy-remote --version)" = "v$version"
-          sha256sum allmy-agent allmy-remote > SHA256SUMS
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w -X main.brokerVersion=$version" -o allmy-credential-broker ./cmd/credential-broker
+          test "$(./allmy-credential-broker --version)" = "v$version"
+          sha256sum allmy-agent allmy-remote allmy-credential-broker > SHA256SUMS
           printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\n' "$version" "$GITHUB_SHA" > BUILD-INFO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -208,6 +210,7 @@ jobs:
           path: |
             allmy-agent
             allmy-remote
+            allmy-credential-broker
             SHA256SUMS
             BUILD-INFO
           if-no-files-found: error

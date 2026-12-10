@@ -345,7 +345,7 @@ func runLinuxDesktop(auto bool) error {
 				go func() {
 					_, exists, err := loadLinuxEnrollmentContext(ctx)
 					if err == nil && exists {
-						err = errors.New("Existing protected enrollment; retry keyring access.")
+						err = errors.New("Existing protected enrollment; retry secure storage.")
 					}
 					if err != nil {
 						publish(desktopEvent{kind: "paired", err: err})

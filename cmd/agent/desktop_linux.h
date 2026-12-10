@@ -19,7 +19,7 @@ static AppIndicator *indicator;
 static GSettings *system_settings;
 static GQueue actions = G_QUEUE_INIT;
 static guint watcher_id, startup_timer;
-static gboolean startup_pending;
+static gboolean startup_pending, hide_intent, auto_hide_ready;
 static gboolean watcher_present, indicator_connected, updating, initial_dark;
 static GdkPixbuf *light_logo, *dark_logo;
 
@@ -28,7 +28,16 @@ static void queue_action(int action) {
 }
 static void clicked(GtkWidget *widget, gpointer action) {
     (void)widget;
-    queue_action(GPOINTER_TO_INT(action));
+    int value = GPOINTER_TO_INT(action);
+    if (!updating && value != ACTION_HIDE) hide_intent = FALSE;
+    queue_action(value);
+}
+static gboolean window_interaction(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    (void)widget; (void)event; (void)data;
+    // A user interacting with the fallback window takes precedence over
+    // a late watcher registration. Explicit minimize remains available.
+    hide_intent = FALSE;
+    return FALSE;
 }
 static void system_theme_changed(GSettings *settings, gchar *key, gpointer data) {
     (void)settings; (void)key; (void)data;
@@ -59,7 +68,9 @@ static void update_tray(void) {
         startup_pending = FALSE;
         if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
     }
-    if (!ready && !startup_pending && !gtk_widget_get_visible(window)) {
+    if (ready && hide_intent && auto_hide_ready) {
+        gtk_widget_hide(window);
+    } else if (!ready && !startup_pending && !gtk_widget_get_visible(window)) {
         gtk_widget_show(window);
         gtk_window_present(GTK_WINDOW(window));
     }
@@ -116,11 +127,16 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     if (!gtk_init_check(NULL, NULL)) return 0;
     g_set_application_name("AllMy Remote");
     startup_pending = auto_start != 0;
+    hide_intent = startup_pending;
+    auto_hide_ready = FALSE;
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "AllMy Remote");
     gtk_window_set_default_size(GTK_WINDOW(window), 480, 540);
     gtk_window_set_icon_name(GTK_WINDOW(window), "computer");
     g_signal_connect(window, "delete-event", G_CALLBACK(close_window), NULL);
+    gtk_widget_add_events(window, GDK_BUTTON_PRESS_MASK | GDK_KEY_PRESS_MASK);
+    g_signal_connect(window, "button-press-event", G_CALLBACK(window_interaction), NULL);
+    g_signal_connect(window, "key-press-event", G_CALLBACK(window_interaction), NULL);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_container_set_border_width(GTK_CONTAINER(box), 20);
     gtk_container_add(GTK_CONTAINER(window), box);
@@ -209,7 +225,7 @@ static int desktop_init(const unsigned char *light, size_t light_size,
             G_BUS_NAME_WATCHER_FLAGS_NONE, watcher_appeared, watcher_vanished, NULL, NULL);
     }
     gtk_widget_show_all(box);
-    if (startup_pending) startup_timer = g_timeout_add_seconds(4, startup_fallback, NULL);
+    if (startup_pending) startup_timer = g_timeout_add_seconds(12, startup_fallback, NULL);
     else gtk_widget_show(window);
     return 1;
 }
@@ -236,6 +252,8 @@ static void desktop_set_state(int ready, int paired, int busy, int connected) {
     gtk_widget_set_sensitive(startup, ready && paired && !busy);
     gtk_widget_set_sensitive(menu_connect, ready && paired && !busy);
     gtk_widget_set_sensitive(menu_disconnect, connected);
+    auto_hide_ready = ready && paired && connected;
+    update_tray();
 }
 static void desktop_set_server(const char *origin) {
     gtk_entry_set_text(GTK_ENTRY(server_entry), origin);
@@ -277,10 +295,12 @@ static int desktop_confirm_unpair(void) {
 }
 static int desktop_hide(void) {
     if (!tray_ready()) return 0;
+    hide_intent = TRUE;
     gtk_widget_hide(window);
     return 1;
 }
 static void desktop_show(void) {
+    hide_intent = FALSE;
     startup_pending = FALSE;
     if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
     gtk_widget_show(window);
@@ -312,6 +332,7 @@ static void desktop_destroy(void) {
     desktop_remote_close();
     if (startup_timer) { g_source_remove(startup_timer); startup_timer = 0; }
     startup_pending = FALSE;
+    hide_intent = auto_hide_ready = FALSE;
     if (watcher_id) { g_bus_unwatch_name(watcher_id); watcher_id = 0; }
     if (indicator) {
         g_signal_handlers_disconnect_by_func(indicator, indicator_connection, NULL);

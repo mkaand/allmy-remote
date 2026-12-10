@@ -92,11 +92,19 @@ func runLinux() error {
 	if os.Geteuid() == 0 {
 		return errors.New("run the agent as the logged-in user, not root")
 	}
+	var err error
+	credentialMode, err = provisionedCredentialMode()
+	if err != nil {
+		return err
+	}
+	if credentialMode == modeMigration && (len(os.Args) != 2 || os.Args[1] != "migrate-credentials") {
+		return errors.New("Credential migration in progress; complete provisioning first.")
+	}
 	if guiBuild == "1" && (len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--autostart") {
 		return runLinuxDesktop(len(os.Args) == 2)
 	}
 	if len(os.Args) < 2 {
-		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | --version")
+		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | migrate-credentials | finalize-credentials | --version")
 	}
 	var origin string
 	switch os.Args[1] {
@@ -112,7 +120,7 @@ func runLinux() error {
 		if err != nil {
 			return err
 		}
-	case "run", "unpair":
+	case "run", "unpair", "migrate-credentials", "finalize-credentials":
 		if len(os.Args) != 2 {
 			return errors.New("unexpected arguments")
 		}
@@ -127,6 +135,10 @@ func runLinux() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch os.Args[1] {
+	case "migrate-credentials":
+		return migrateLinuxCredentials(ctx)
+	case "finalize-credentials":
+		return finalizeLinuxCredentials(ctx)
 	case "pair":
 		_, exists, err := loadLinuxEnrollmentContext(ctx)
 		if err != nil {

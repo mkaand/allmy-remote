@@ -276,7 +276,7 @@ func prepareLinuxKeyring(ctx context.Context, action keyringStatus) error {
 	return nil
 }
 
-func loadLinuxEnrollmentContext(ctx context.Context) (agent.State, bool, error) {
+func loadKeyringEnrollmentContext(ctx context.Context) (agent.State, bool, error) {
 	var state agent.State
 	native, done := keyringCancellation(ctx, 10*time.Second)
 	defer done()
@@ -303,7 +303,7 @@ func loadLinuxEnrollmentContext(ctx context.Context) (agent.State, bool, error) 
 	return state, true, nil
 }
 
-func saveLinuxEnrollment(state agent.State) error {
+func saveKeyringEnrollment(state agent.State) error {
 	native, done := keyringCancellation(context.Background(), 30*time.Second)
 	defer done()
 	if !state.Valid() {
@@ -322,7 +322,7 @@ func saveLinuxEnrollment(state agent.State) error {
 	return nil
 }
 
-func clearLinuxEnrollment() error {
+func clearKeyringEnrollment() error {
 	native, done := keyringCancellation(context.Background(), 30*time.Second)
 	defer done()
 	if C.enrollment_clear(native) == 0 {
@@ -336,7 +336,7 @@ func restoreBinding(state agent.State) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func takeLinuxRestore(ctx context.Context, state agent.State) (string, error) {
+func takeKeyringRestore(ctx context.Context, state agent.State) (string, error) {
 	if !state.Valid() {
 		return "", keyringInvalid
 	}
@@ -358,7 +358,7 @@ func takeLinuxRestore(ctx context.Context, state agent.State) (string, error) {
 	return C.GoString(raw), nil
 }
 
-func saveLinuxRestore(ctx context.Context, state agent.State, token string) error {
+func saveKeyringRestore(ctx context.Context, state agent.State, token string) error {
 	if !state.Valid() || len(token) == 0 || len(token) > 4096 {
 		return keyringInvalid
 	}

@@ -80,23 +80,25 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 			return capture.RunX11Primary(captureCtx, consumeFrame)
 		}
 		log.Printf("media ref=%s stage=linux_portal_begin", ref)
-		var err error
-		restore, storageErr := takeLinuxRestore(captureCtx, state)
-		if storageErr != nil {
-			log.Printf("media ref=%s stage=linux_restore_unavailable", ref)
-			if credentialMode == modeBroker {
-				return &capture.PortalStageError{Stage: "protected screen permission unavailable"}
-			}
-			err = capture.RunPortal(captureCtx, consumeFrame)
-		} else {
-			err = capture.RunPortalPersistent(captureCtx, restore, func(next string) {
-				if saveLinuxRestore(captureCtx, state, next) != nil {
-					log.Printf("media ref=%s stage=linux_restore_save_failed", ref)
-				} else {
-					log.Printf("media ref=%s stage=linux_restore_saved", ref)
+		err := capture.RunPortalPersistent(captureCtx, func(storageCtx context.Context) (string, bool, error) {
+			restore, storageErr := takeLinuxRestore(storageCtx, state)
+			if storageErr != nil {
+				log.Printf("media ref=%s stage=linux_restore_unavailable", ref)
+				if credentialMode == modeBroker {
+					return "", false, &capture.PortalStageError{Stage: "protected screen permission unavailable"}
 				}
-			}, consumeFrame)
-		}
+				return "", false, nil
+			}
+			return restore, true, nil
+		}, func(storageCtx context.Context, next string) error {
+			err := saveLinuxRestore(storageCtx, state, next)
+			if err != nil {
+				log.Printf("media ref=%s stage=linux_restore_save_failed", ref)
+			} else {
+				log.Printf("media ref=%s stage=linux_restore_saved", ref)
+			}
+			return err
+		}, consumeFrame)
 		// Native failures are fixed stage names; do not print arbitrary consumer errors.
 		log.Printf("media ref=%s stage=linux_portal_end", ref)
 		return err

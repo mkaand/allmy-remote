@@ -28,7 +28,8 @@ typedef struct {
     gchar *session, *login_session, *owner, *restore_token;
     guint closed_sub, owner_sub, backend_sub;
     guint32 portal_version;
-    gboolean closed, backend_lost;
+    gboolean closed, backend_lost, select_dispatched;
+    uint32_t node;
     const gchar *diagnostic;
     struct pw_thread_loop *loop;
     struct pw_context *pw_context;
@@ -167,6 +168,8 @@ static GVariant *am_request(am_portal *p, const gchar *method,
     guint sub = g_dbus_connection_signal_subscribe(p->bus, p->owner,
         "org.freedesktop.portal.Request", "Response", path, NULL,
         G_DBUS_SIGNAL_FLAGS_NONE, am_response_cb, &response, NULL);
+    // Once the call is attempted its delivery is ambiguous, even on timeout.
+    if (g_str_equal(method, "SelectSources")) p->select_dispatched = TRUE;
     GVariant *reply = g_dbus_connection_call_sync(p->bus, p->owner,
         AM_PORTAL_PATH, AM_CAST, method, parameters, G_VARIANT_TYPE("(o)"),
         G_DBUS_CALL_FLAGS_NONE, 3000, p->cancel, NULL);
@@ -203,12 +206,19 @@ static GVariant *am_request(am_portal *p, const gchar *method,
         p->diagnostic = "screen sharing denied or unavailable";
     gboolean accepted = matched && response.done && response.code == 0 &&
                         am_alive(p) && am_login_ok(p);
-    if (!accepted) p->closed = TRUE;
-    g_message("allmy capture portal stage=%s matched=%d response=%d code=%u closed=%d canceled=%d",
-        method, matched, response.done, response.code, p->closed, g_cancellable_is_cancelled(p->cancel));
     g_dbus_connection_signal_unsubscribe(p->bus, sub);
     am_pump(p);
-    if (!accepted || !am_alive(p)) {
+    // A matched successful Start response may carry the next permission
+    // even if local cancellation raced the response. Retain it for storage
+    // only; a closed or canceled session still cannot capture.
+    gboolean capture_ok = accepted && am_alive(p);
+    gboolean start_completed = g_str_equal(method, "Start") && matched &&
+        response.done && response.code == 0 && !p->closed && !p->backend_lost &&
+        g_cancellable_is_cancelled(p->cancel);
+    if (!capture_ok) p->closed = TRUE;
+    g_message("allmy capture portal stage=%s matched=%d response=%d code=%u closed=%d canceled=%d",
+        method, matched, response.done, response.code, p->closed, g_cancellable_is_cancelled(p->cancel));
+    if (!capture_ok && !start_completed) {
         if (response.results) g_variant_unref(response.results);
         response.results = NULL;
     }
@@ -508,7 +518,7 @@ static int am_portal_probe(am_portal *p) {
     return 1;
 }
 
-static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
+static int am_portal_prepare(am_portal *p) {
     if (!am_portal_probe(p)) return 0;
     p->diagnostic = "screen sharing denied or unavailable";
     GVariant *reply, *value;
@@ -557,8 +567,14 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
     }
     if (value) g_variant_unref(value);
     g_variant_unref(results);
-    if (!matched || !am_alive(p)) return 0;
-    token = am_token();
+    if (!matched || !am_alive(p) || !am_login_ok(p)) return 0;
+    return 1;
+}
+
+static int am_portal_start(am_portal *p, const gchar *restore, int persist) {
+    GVariantBuilder options;
+    GVariant *results;
+    gchar *token = am_token();
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
     g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(1));
@@ -594,7 +610,7 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
         g_variant_unref(props);
     }
     if (streams) g_variant_unref(streams);
-    if (valid && persist && am_alive(p) && am_login_ok(p)) {
+    if (valid && persist) {
         const gchar *next = NULL;
         if (g_variant_lookup(results, "restore_token", "&s", &next) && next && *next && strlen(next) <= 4096)
             p->restore_token = g_strdup(next);
@@ -602,6 +618,14 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
     }
     g_variant_unref(results);
     if (!valid || !am_alive(p) || !am_login_ok(p)) return 0;
+    p->node = node;
+    return 1;
+}
+
+static int am_portal_connect(am_portal *p) {
+    if (!am_alive(p) || !am_login_ok(p) || !p->node) return 0;
+    GVariantBuilder options;
+    GVariant *reply;
     p->diagnostic = "OpenPipeWireRemote";
     g_message("allmy capture portal stage=OpenPipeWireRemote begin");
     GUnixFDList *fds = NULL;
@@ -622,7 +646,7 @@ static int am_portal_open(am_portal *p, const gchar *restore, int persist) {
     if (fd < 0) return 0;
     if (!am_alive(p)) { close(fd); return 0; }
     p->diagnostic = "PipeWire capture unavailable";
-    int connected = am_pipewire(p, fd, node);
+    int connected = am_pipewire(p, fd, p->node);
     g_message("allmy capture portal stage=PipeWire result=%d", connected);
     return connected;
 }

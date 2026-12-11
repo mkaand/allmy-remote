@@ -5,6 +5,7 @@
 #include <xcb/xcbext.h>
 #include <xcb/randr.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -16,6 +17,7 @@ typedef struct {
     int16_t x, y;
     uint16_t w, h;
     char *display;
+    gboolean peer_session_verified;
 } am_x11;
 
 // Only the canonical local Unix display :N, optionally .0. No TCP,
@@ -25,6 +27,62 @@ static gboolean am_x11_display_valid(const char *display) {
     unsigned digits = 0;
     while (g_ascii_isdigit(*display)) { display++; if (++digits > 5) return FALSE; }
     return !*display || g_str_equal(display, ".0");
+}
+
+// A blank (not missing) logind Display permits only a connection probe.
+// Capture requires positive proof that the connected native Xorg server
+// belongs to the pinned local X11 login. An explicit mismatch never falls
+// back to the agent environment or peer proof.
+static gboolean am_x11_display_matches(const char *env, const char *reported,
+                                        gboolean probing, gboolean verified) {
+    if (!am_x11_display_valid(env) || !reported) return FALSE;
+    if (!*reported) return probing || verified;
+    if (!am_x11_display_valid(reported)) return FALSE;
+    const char *dot = strchr(env, '.');
+    const char *other = strchr(reported, '.');
+    size_t len = dot ? (size_t)(dot - env) : strlen(env);
+    size_t n = other ? (size_t)(other - reported) : strlen(reported);
+    return len == n && !strncmp(env, reported, n);
+}
+
+static gboolean am_x11_server_exe(const char *exe) {
+    if (!exe || *exe != '/') return FALSE;
+    const char *base = strrchr(exe, '/');
+    return g_str_equal(base + 1, "Xorg") || g_str_equal(base + 1, "Xorg.bin");
+}
+
+static gboolean am_x11_peer_matches(const char *exe, const char *expected,
+                                     const char *actual) {
+    return am_x11_server_exe(exe) && expected && *expected && actual &&
+        g_str_equal(expected, actual);
+}
+
+// Linux SO_PEERCRED identifies the server on this specific Unix socket.
+// GetSessionByPID independently binds it to logind's selected session.
+// Do not inspect process environment, Xauthority contents or screen pixels.
+// A server outside the session, unreadable executable, or missing session
+// attribution cannot use the blank-Display fallback.
+static gboolean am_x11_verify_peer(am_x11 *x) {
+    struct { pid_t pid; uid_t uid; gid_t gid; } cred = {0};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(xcb_get_file_descriptor(x->conn), SOL_SOCKET, SO_PEERCRED,
+                   &cred, &len) || len != sizeof(cred) || cred.pid <= 1) return FALSE;
+    if (cred.uid != 0 && cred.uid != getuid()) return FALSE;
+    gchar *proc = g_strdup_printf("/proc/%ld/exe", (long)cred.pid);
+    gchar *exe = g_file_read_link(proc, NULL);
+    g_free(proc);
+    if (!am_x11_server_exe(exe)) { g_free(exe); return FALSE; }
+    am_portal *p = x->login;
+    GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
+        "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+        "GetSessionByPID", g_variant_new("(u)", (guint32)cred.pid),
+        G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, p->cancel, NULL);
+    const char *actual = NULL;
+    if (reply) g_variant_get(reply, "(&o)", &actual);
+    gboolean valid = am_x11_peer_matches(exe, p->login_session, actual);
+    if (reply) g_variant_unref(reply);
+    g_free(exe);
+    return valid;
 }
 
 static gboolean am_x11_login_ok(am_x11 *x) {
@@ -40,15 +98,9 @@ static gboolean am_x11_login_ok(am_x11 *x) {
     const char *kind = "", *display = "", *seat = "", *seatpath = "";
     gboolean valid = am_login_classify(props, (guint32)getuid()) == 2 &&
         g_variant_lookup(props, "Type", "&s", &kind) && g_str_equal(kind, "x11") &&
-        g_variant_lookup(props, "Display", "&s", &display) && am_x11_display_valid(display) &&
-        g_variant_lookup(props, "Seat", "(&s&o)", &seat, &seatpath) && *seat;
-    if (valid) {
-        const char *dot = strchr(x->display, '.');
-        const char *other = strchr(display, '.');
-        size_t len = dot ? (size_t)(dot - x->display) : strlen(x->display);
-        size_t n = other ? (size_t)(other - display) : strlen(display);
-        valid = len == n && !strncmp(x->display, display, n);
-    }
+        g_variant_lookup(props, "Display", "&s", &display) &&
+        g_variant_lookup(props, "Seat", "(&s&o)", &seat, &seatpath) && *seat &&
+        am_x11_display_matches(x->display, display, !x->conn, x->peer_session_verified);
     g_variant_unref(props);
     g_variant_unref(reply);
     return valid;
@@ -146,6 +198,10 @@ static am_x11 *am_x11_new(am_portal *login) {
     socklen_t len = sizeof(peer);
     if (getpeername(xcb_get_file_descriptor(x->conn), (struct sockaddr *)&peer, &len) ||
         peer.ss_family != AF_UNIX) goto fail;
+    x->peer_session_verified = am_x11_verify_peer(x);
+    if (!am_x11_login_ok(x)) goto fail;
+    g_message("allmy capture native X11 session verified; peer_session=%d",
+        x->peer_session_verified);
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(x->conn));
     if (!it.rem) goto fail;
     x->screen = it.data;

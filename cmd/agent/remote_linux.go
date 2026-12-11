@@ -22,9 +22,17 @@ type linuxRemoteOffer struct {
 
 // A control worker owns the secret, proof and capture lifetime; GTK owns
 // the tray and existing status. System portal permission remains independent.
-func runLinuxRemoteOffer(control context.Context, state agent.State, request agent.ViewRequest, publish func(desktopEvent)) {
+func runLinuxRemoteOffer(control context.Context, state agent.State, request agent.ViewRequest, publish func(desktopEvent), readyMode *capture.ReadyMode) {
 	if !request.Secure() || control.Err() != nil {
 		return
+	}
+	// Capability negotiation must not pin a transient locked-session failure
+	// for the whole control connection. Recheck actual eligibility per offer.
+	if !(linuxX11Consent(state) && capture.X11Available(control)) {
+		if err := capture.PortalProbe(control); err != nil {
+			log.Print("remote view denied: local graphical session unavailable")
+			return
+		}
 	}
 	secret, err := request.AutomaticSecret()
 	if err != nil {
@@ -64,6 +72,10 @@ func runLinuxRemoteOffer(control context.Context, state agent.State, request age
 	err = agent.RunSecureMediaSender(ctx, state, grant, http.DefaultClient, func() bool {
 		return ctx.Err() == nil
 	}, func(captureCtx context.Context, consume func(capture.Frame) error) error {
+		defer readyMode.EndView()
+		if err := readyMode.BeginView(captureCtx); err != nil {
+			return &capture.PortalStageError{Stage: "remote ready display unavailable"}
+		}
 		first := true
 		consumeFrame := func(frame capture.Frame) error {
 			if first {

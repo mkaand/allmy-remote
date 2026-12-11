@@ -137,6 +137,8 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 	defer clear(buffer)
 	var seq uint64
 	var last time.Time
+	var previous [32]byte
+	defer clear(previous[:])
 	check := func() error {
 		if err := sessionCtx.Err(); err != nil {
 			return err
@@ -166,7 +168,14 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 			return nil // Drop rather than build a queue.
 		}
 		last = now
-		return encoder.Encode(frame, func(out capture.EncodedFrame) error {
+		fingerprint, err := frame.Fingerprint()
+		if err != nil {
+			return err
+		}
+		if seq != 0 && fingerprint == previous {
+			return nil // Identical pixels and geometry; no encoding or send.
+		}
+		err = encoder.Encode(frame, func(out capture.EncodedFrame) error {
 			if err := check(); err != nil {
 				return err
 			}
@@ -204,6 +213,10 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 			}
 			return err
 		})
+		if err == nil {
+			previous = fingerprint
+		}
+		return err
 	})
 	log.Printf("media ref=%s stage=agent_capture_end reason=%s callback_failure=%t media_context=%s control_context=%s",
 		ref, media.DiagnosticError(err), callbackFailure, media.DiagnosticError(sessionCtx.Err()), media.DiagnosticError(ctx.Err()))

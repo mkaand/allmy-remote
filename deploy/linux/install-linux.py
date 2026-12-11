@@ -87,7 +87,7 @@ def os_base():
     ident = values.get("ID")
     require(ident in ("ubuntu", "zorin"), "Installer currently supports Ubuntu and Zorin only")
     base = values.get("UBUNTU_CODENAME") or values.get("VERSION_CODENAME")
-    require(base in ("jammy", "noble", "resolute"), "Unreviewed Ubuntu base")
+    require(base in ("jammy", "noble"), "Unreviewed Ubuntu base")
     return base
 
 def installed():
@@ -112,7 +112,8 @@ def available_versions():
     versions = []
     for row in rows:
         parts = [v.strip() for v in row.split("|")]
-        if len(parts) == 3 and parts[1] and parts[1] != PATCHED:
+        if (len(parts) == 3 and parts[1] and parts[1] != PATCHED
+                and re.search(r"\bnoble(?:-updates|-security)?/main\b", parts[2])):
             versions.append(parts[1])
     return versions
 
@@ -169,7 +170,11 @@ def install(args):
     require(run("dpkg", "--print-architecture", capture=True).strip() == "amd64", "amd64 required")
     uid = str(args.uid)
     require(args.uid >= 1000, "Explicit desktop UID required")
-    require(not ROOT.exists(), "Existing or partial installer state: reconcile before reinstall")
+    if ROOT.exists():
+        root_dir(ROOT)
+        require({p.name for p in ROOT.iterdir()} == {"portal-rollback.deb"} and installed() == PATCHED,
+                "Existing or partial installer state: reconcile before reinstall")
+        protected(ROOT / "portal-rollback.deb")
     for dest in SHARED:
         require(not os.path.lexists(dest), "Existing installation: " + dest)
     for path in ("/etc/allmy-remote/credentials/" + uid + ".mode",
@@ -179,9 +184,10 @@ def install(args):
                            stdout=subprocess.DEVNULL).returncode == 2, "Existing broker account")
     # Require an explicitly clean, logged-in user's enrollment; old manual
     # deployments must be selectively removed before using this installer.
-    run("getent", "passwd", uid, capture=True)
+    account = run("getent", "passwd", uid, capture=True).strip().split(":")
+    require(len(account) == 7 and account[2] == uid, "Desktop account not found")
     print("Installing for UID", uid, "Ubuntu base", base, flush=True)
-    ROOT.mkdir(mode=0o700)
+    ROOT.mkdir(mode=0o700, exist_ok=True)
     record = ROOT / "installation.json"
     record.write_text(json.dumps({"uid": uid, "state": "pending", "files": entries}) + "\n")
     run("apt-get", "update")
@@ -211,7 +217,8 @@ def uninstall(args):
     # This is step two. Local user must run wipe-local first and revoke server
     # enrollment. Verify empty broker vault via its authenticated client.
     require(args.confirm_local_wipe, "Explicit local wipe and dashboard revoke confirmation required")
-    run("runuser", "-u", "#" + uid, "--", "/usr/local/bin/allmy-agent", "verify-empty-broker")
+    run("runuser", "-u", "#" + uid, "--", "env", "XDG_RUNTIME_DIR=/run/user/" + uid,
+        "/usr/local/bin/allmy-agent", "verify-empty-broker")
     for dest, name in SHARED.items():
         protected(Path(dest))
         require(digest(dest) == data["files"][name], "Changed installed file: " + dest)

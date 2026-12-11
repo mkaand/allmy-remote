@@ -76,3 +76,32 @@ func TestNativeX11PeerSessionBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeX11FailureDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		canceled, connectionError int
+		want                      string
+	}{
+		{1, 0, "X11 reply canceled"},
+		{1, 1, "X11 reply canceled"},
+		{0, 1, "X11 connection failed"},
+		{0, 0, "X11 reply timeout"},
+	} {
+		if got := nativeX11ReplyReason(tc.canceled, tc.connectionError); got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		depthOK, visualOK, sizeOK int
+		want                      string
+	}{
+		{0, 1, 1, "X11 frame depth mismatch"},
+		{1, 0, 1, "X11 frame visual mismatch"},
+		{1, 1, 0, "X11 frame size mismatch"},
+		{1, 1, 1, ""},
+	} {
+		if got := nativeX11FrameReason(tc.depthOK, tc.visualOK, tc.sizeOK); got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
+	}
+}

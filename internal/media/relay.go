@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,63 +158,75 @@ func readMessage(ctx context.Context, conn *websocket.Conn, buf []byte, headerSi
 	return n, nil
 }
 
-func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue, secure bool) {
+func readAgent(ctx context.Context, agent *websocket.Conn, q *frameQueue, secure bool) string {
 	var sequence Sequence
 	var rate frameRate
 	for {
 		var buf []byte
 		select {
 		case <-ctx.Done():
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		case buf = <-q.free:
 		}
 		n, err := readMessage(ctx, agent, buf, HeaderSize, secure)
-		if err != nil || ctx.Err() != nil || !rate.allow(time.Now()) {
-			return
+		if err != nil {
+			return "read_" + DiagnosticError(err)
+		}
+		if ctx.Err() != nil {
+			return "context_" + DiagnosticError(ctx.Err())
+		}
+		if !rate.allow(time.Now()) {
+			return "frame_rate_exceeded"
 		}
 		parse := ParseFrame
 		if secure {
 			parse = ParseSecureFrame
 		}
 		h, _, err := parse(buf[:n])
-		if err != nil || !sequence.Accept(h.Sequence) {
-			return
+		if err != nil {
+			return "frame_parse_" + DiagnosticError(err)
+		}
+		if !sequence.Accept(h.Sequence) {
+			return "frame_sequence_rejected"
 		}
 		q.publish(packet{data: buf[:n], seq: h.Sequence})
 	}
 }
 
-func readViewer(ctx context.Context, viewer *websocket.Conn, expected *atomic.Uint64, ack chan<- struct{}) {
+func readViewer(ctx context.Context, viewer *websocket.Conn, expected *atomic.Uint64, ack chan<- struct{}) string {
 	var buf [AckSize]byte
 	for {
 		if _, err := readMessage(ctx, viewer, buf[:], AckSize, false); err != nil {
-			return
+			return "ack_read_" + DiagnosticError(err)
 		}
 		n, ok := parseAck(buf[:])
-		if !ok || !expected.CompareAndSwap(n, 0) {
-			return
+		if !ok {
+			return "ack_invalid"
+		}
+		if !expected.CompareAndSwap(n, 0) {
+			return "ack_sequence_rejected"
 		}
 		select {
 		case ack <- struct{}{}:
 		case <-ctx.Done():
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		default:
-			return
+			return "ack_queue_full"
 		}
 	}
 }
 
-func writeViewer(ctx context.Context, viewer *websocket.Conn, q *frameQueue, expected *atomic.Uint64, ack <-chan struct{}) {
+func writeViewer(ctx context.Context, viewer *websocket.Conn, q *frameQueue, expected *atomic.Uint64, ack <-chan struct{}) string {
 	for {
 		var p packet
 		select {
 		case <-ctx.Done():
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		case p = <-q.pending:
 		}
 		if ctx.Err() != nil {
 			q.release(p)
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		}
 		expected.Store(p.seq)
 		writeCtx, cancel := context.WithTimeout(ctx, WriteTimeout)
@@ -221,34 +234,34 @@ func writeViewer(ctx context.Context, viewer *websocket.Conn, q *frameQueue, exp
 		cancel()
 		q.release(p)
 		if err != nil {
-			return
+			return "write_" + DiagnosticError(err)
 		}
 		timer := time.NewTimer(AckTimeout)
 		select {
 		case <-ack:
 			timer.Stop()
 		case <-timer.C:
-			return
+			return "ack_timeout"
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		}
 	}
 }
 
-func keepAlive(ctx context.Context, conn *websocket.Conn) {
+func keepAlive(ctx context.Context, conn *websocket.Conn) string {
 	ticker := time.NewTicker(PingInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return "context_" + DiagnosticError(ctx.Err())
 		case <-ticker.C:
 			pingCtx, cancel := context.WithTimeout(ctx, PongTimeout)
 			err := conn.Ping(pingCtx)
 			cancel()
 			if err != nil {
-				return
+				return "ping_" + DiagnosticError(err)
 			}
 		}
 	}
@@ -256,7 +269,7 @@ func keepAlive(ctx context.Context, conn *websocket.Conn) {
 
 // Any worker exit cancels every other worker. No media history, decoding,
 // transcoding or unbounded queue. CloseNow is owned by the Hub after joining.
-func runPair(parent context.Context, agent, viewer *websocket.Conn, secure bool) {
+func runPair(parent context.Context, agent, viewer *websocket.Conn, secure bool, ref string) {
 	if parent.Err() != nil {
 		return
 	}
@@ -273,19 +286,27 @@ func runPair(parent context.Context, agent, viewer *websocket.Conn, secure bool)
 	var expected atomic.Uint64
 	ack := make(chan struct{}, 1)
 	var workers sync.WaitGroup
-	for _, work := range []func(){
-		func() { readAgent(ctx, agent, q, secure) },
-		func() { readViewer(ctx, viewer, &expected, ack) },
-		func() { writeViewer(ctx, viewer, q, &expected, ack) },
-		func() { keepAlive(ctx, agent) },
-		func() { keepAlive(ctx, viewer) },
+	var first sync.Once
+	for _, worker := range []struct {
+		name string
+		work func() string
+	}{
+		{"agent_read", func() string { return readAgent(ctx, agent, q, secure) }},
+		{"viewer_read", func() string { return readViewer(ctx, viewer, &expected, ack) }},
+		{"viewer_write", func() string { return writeViewer(ctx, viewer, q, &expected, ack) }},
+		{"agent_ping", func() string { return keepAlive(ctx, agent) }},
+		{"viewer_ping", func() string { return keepAlive(ctx, viewer) }},
 	} {
 		workers.Add(1)
-		go func(work func()) {
+		go func(name string, work func() string) {
 			defer workers.Done()
 			defer cancel()
-			work()
-		}(work)
+			reason := work()
+			first.Do(func() {
+				log.Printf("media ref=%s stage=relay_first_exit worker=%s reason=%s parent=%s",
+					ref, name, reason, DiagnosticError(parent.Err()))
+			})
+		}(worker.name, worker.work)
 	}
 	workers.Wait()
 }

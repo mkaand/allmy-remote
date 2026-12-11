@@ -198,7 +198,7 @@ func (h *Hub) run(p *pair) {
 					done()
 					clear(proof[:])
 					if err == nil && ctx.Err() == nil {
-						runPair(ctx, agent, viewer, true)
+						runPair(ctx, agent, viewer, true, DiagnosticRef(s.ID))
 					}
 				}
 				clear(proof[:])
@@ -208,7 +208,7 @@ func (h *Hub) run(p *pair) {
 				err := agent.Write(writeCtx, websocket.MessageBinary, start[:])
 				stop()
 				if err == nil && ctx.Err() == nil {
-					runPair(ctx, agent, viewer, false)
+					runPair(ctx, agent, viewer, false, DiagnosticRef(s.ID))
 				}
 			}
 			cancel()

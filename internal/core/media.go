@@ -171,11 +171,21 @@ func (m *mediaCoordinator) validLocked(ctx context.Context, id string, rec *medi
 	if rec == nil {
 		return false
 	}
-	if ended(rec.session) || !m.loginValidLocked(ctx, rec.login) || m.connectionLocked(rec.session.Binding) == nil {
+	reason := ""
+	if ended(rec.session) {
+		reason = "session_already_ended"
+	} else if !m.loginValidLocked(ctx, rec.login) {
+		reason = "operator_login_invalid_or_unavailable"
+	} else if m.connectionLocked(rec.session.Binding) == nil {
+		reason = "device_control_unavailable"
+	}
+	if reason != "" {
+		log.Printf("media ref=%s stage=coordinator_stop reason=%s", media.DiagnosticRef(id), reason)
 		m.stopLocked(id, rec)
 		return false
 	}
 	if !rec.approved && !m.auth.devices.now().Before(rec.deadline) {
+		log.Printf("media ref=%s stage=coordinator_stop reason=consent_expired", media.DiagnosticRef(id))
 		m.stopLocked(id, rec)
 		return false
 	}
@@ -418,6 +428,7 @@ func (m *mediaCoordinator) stopViewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec != nil {
+		log.Printf("media ref=%s stage=coordinator_stop reason=viewer_stop_request", media.DiagnosticRef(input.Session))
 		m.stopLocked(input.Session, rec)
 	}
 	status(w, 200, "ended")
@@ -466,6 +477,7 @@ func (m *mediaCoordinator) stopAgent(w http.ResponseWriter, r *http.Request) {
 		status(w, 403, "forbidden")
 		return
 	}
+	log.Printf("media ref=%s stage=coordinator_stop reason=agent_stop_request", media.DiagnosticRef(input.Session))
 	m.stopLocked(input.Session, rec)
 	status(w, 200, "ended")
 }

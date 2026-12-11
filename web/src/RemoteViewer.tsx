@@ -61,6 +61,7 @@ export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEn
   useEffect(() => {
     const ctrl = new AbortController();
     let session = "", ws: WebSocket | undefined, timer: number | undefined;
+    let diagnosticRef: Promise<string> = Promise.resolve("unassigned");
     let url = "", image: HTMLImageElement | undefined;
     let decoding = false, stopped = false;
     let secure: Awaited<ReturnType<typeof createSecureViewer>> | undefined;
@@ -89,8 +90,10 @@ export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEn
         if (Number.isSafeInteger(result.thumbnail_at) && result.thumbnail_at > 0) onThumbnail(result.thumbnail_at);
       }).catch(() => {});
     }
-    function stop(notify = true) {
+    function stop(notify = true, reason = "user_stop", closeCode?: number) {
       if (stopped) return;
+      const at = new Date().toISOString();
+      void diagnosticRef.then(ref => console.info("allmy media", {ref, at, stage: "viewer_stop", reason, closeCode}));
       if (notify) saveThumbnail(true);
       stopped = true;
       ctrl.abort();
@@ -107,53 +110,54 @@ export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEn
       if (notify) onEnd();
     }
     stopRef.current = () => stop();
-    const visibility = () => { if (document.visibilityState !== "visible") stop(); };
-    const pagehide = () => stop();
+    const visibility = () => { if (document.visibilityState !== "visible") stop(true, "page_hidden"); };
+    const pagehide = () => stop(true, "pagehide");
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", pagehide);
     function connect(ticket: string) {
-      if (stopped || !secure || !TOKEN.test(ticket)) { stop(); return; }
+      if (stopped || !secure || !TOKEN.test(ticket)) { stop(true, "attachment_invalid"); return; }
       const socket = new WebSocket("wss://" + location.host + "/api/v1/media/viewer", "allmy.media.v2");
       ws = socket;
       socket.binaryType = "arraybuffer";
-      timer = window.setTimeout(() => stop(), 15000);
+      timer = window.setTimeout(() => stop(true, "socket_open_timeout"), 15000);
       socket.onopen = () => {
-        if (stopped || !secure || socket.protocol !== "allmy.media.v2") { stop(); return; }
+        if (stopped || !secure || socket.protocol !== "allmy.media.v2") { stop(true, "protocol_invalid"); return; }
         if (timer !== undefined) window.clearTimeout(timer);
-        timer = window.setTimeout(() => stop(), 60000);
+        timer = window.setTimeout(() => stop(true, "first_frame_timeout"), 60000);
         socket.send(JSON.stringify({session, ticket}));
         socket.send(secure.proof);
         secure.proof.fill(0);
         setStatus("Starting encrypted view…");
       };
-      socket.onclose = socket.onerror = () => stop();
+      socket.onclose = event => stop(true, "socket_closed", event.code);
+      socket.onerror = () => stop(true, "socket_error");
       socket.onmessage = async event => {
         // A conforming relay waits for ACK before sending again. Terminate
         // rather than enqueue a second unacknowledged or malformed message.
-        if (stopped || !secure || decoding || !(event.data instanceof ArrayBuffer)) { stop(); return; }
+        if (stopped || !secure || decoding || !(event.data instanceof ArrayBuffer)) { stop(true, "frame_state_invalid"); return; }
         if (timer !== undefined) window.clearTimeout(timer);
         decoding = true;
-        timer = window.setTimeout(() => stop(), 2500);
+        timer = window.setTimeout(() => stop(true, "decode_timeout"), 2500);
         let frame;
-        try { frame = await secure.open(event.data); } catch { stop(); return; }
+        try { frame = await secure.open(event.data); } catch { stop(true, "decrypt_failed"); return; }
         const geometry = jpegGeometry(frame.jpeg);
         if (stopped || !canvas.current || !geometry || geometry[0] !== frame.width || geometry[1] !== frame.height) {
-          frame.jpeg.fill(0); stop(); return;
+          frame.jpeg.fill(0); stop(true, "jpeg_geometry_invalid"); return;
         }
         const img = new Image();
         image = img;
         url = URL.createObjectURL(new Blob([frame.jpeg], {type: "image/jpeg"}));
         frame.jpeg.fill(0);
-        img.onerror = () => stop();
+        img.onerror = () => stop(true, "image_decode_failed");
         img.onload = () => {
-          if (stopped || !canvas.current || img.naturalWidth !== frame.width || img.naturalHeight !== frame.height) { stop(); return; }
+          if (stopped || !canvas.current || img.naturalWidth !== frame.width || img.naturalHeight !== frame.height) { stop(true, "decoded_geometry_invalid"); return; }
           try {
             const target = canvas.current;
             if (target.width !== frame.width || target.height !== frame.height) {
               target.width = frame.width; target.height = frame.height;
             }
             const context = target.getContext("2d", {alpha: false});
-            if (!context) { stop(); return; }
+            if (!context) { stop(true, "canvas_unavailable"); return; }
             context.drawImage(img, 0, 0);
             frameCount++;
             saveThumbnail();
@@ -165,7 +169,7 @@ export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEn
             timer = undefined;
             acknowledge(socket, frame.sequence);
             setStatus("Live · Encrypted view only");
-          } catch { stop(); }
+          } catch { stop(true, "render_or_ack_failed"); }
         };
         img.src = url;
       };
@@ -175,31 +179,36 @@ export function RemoteViewer({device, onEnd, onThumbnail}: {device: string; onEn
         const result = await api.mediaStatus(session, ctrl.signal);
         if (stopped) return;
         if (result.ticket) { connect(result.ticket); return; }
-        if (result.state !== "requested") { stop(); return; }
+        if (result.state !== "requested") { stop(true, "status_unexpected"); return; }
         timer = window.setTimeout(() => void poll(), 1000);
-      } catch { if (!stopped) stop(); }
+      } catch { if (!stopped) stop(true, "status_request_failed"); }
     }
     async function begin() {
       // The backend enforces the trusted HTTPS boundary; this is only an
       // additional UI gate, not an authorization decision.
-      if (location.protocol !== "https:" || document.visibilityState !== "visible") { stop(); return; }
+      if (location.protocol !== "https:" || document.visibilityState !== "visible") { stop(true, "viewer_boundary"); return; }
       try {
         const result = await api.mediaRequest(device, ctrl.signal);
-        if (!TOKEN.test(result.session)) { stop(); return; }
+        if (!TOKEN.test(result.session)) { stop(true, "session_invalid"); return; }
         session = result.session;
+        // Same domain-separated correlation label as Go. Never print the
+        // session identifier, peer reason, ticket, key or frame content.
+        diagnosticRef = crypto.subtle.digest("SHA-256", new TextEncoder().encode("allmy-media-diagnostic-v1:" + session))
+          .then(hash => Array.from(new Uint8Array(hash).slice(0, 8), b => b.toString(16).padStart(2, "0")).join(""))
+          .catch(() => "unavailable");
         if (stopped) { void api.mediaStop(session).catch(() => {}); return; }
         const derived = await createSecureViewer(result.session_secret, session);
         if (stopped) { derived.close(); return; }
         secure = derived;
         setStatus("Connecting to paired device…");
         void poll();
-      } catch { if (!stopped) stop(); }
+      } catch { if (!stopped) stop(true, "request_or_key_setup_failed"); }
     }
     void begin();
     return () => {
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", pagehide);
-      stop(false);
+      stop(false, "component_cleanup");
     };
   }, [device, onEnd, onThumbnail]);
 

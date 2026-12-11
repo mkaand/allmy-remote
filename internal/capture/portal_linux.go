@@ -26,6 +26,16 @@ func PortalAvailable(ctx context.Context) bool {
 
 // PortalProbe exposes only fixed local readiness failures.
 func PortalProbe(ctx context.Context) error {
+	return portalProbe(ctx, false)
+}
+
+// PortalCapability reports protocol support independently of temporary lock
+// state. It is not permission to capture or to wake a display.
+func PortalCapability(ctx context.Context) error {
+	return portalProbe(ctx, true)
+}
+
+func portalProbe(ctx context.Context, capabilityOnly bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -50,7 +60,13 @@ func PortalProbe(ctx context.Context) error {
 		close(done)
 		<-cancelled
 	}()
-	if C.am_portal_probe(p) == 0 {
+	var supported C.int
+	if capabilityOnly {
+		supported = C.am_portal_capability(p)
+	} else {
+		supported = C.am_portal_probe(p)
+	}
+	if supported == 0 {
 		if p.diagnostic != nil {
 			return errors.New(C.GoString(p.diagnostic))
 		}

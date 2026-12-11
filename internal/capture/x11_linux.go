@@ -110,3 +110,25 @@ func nativeX11DisplayValid(display string) bool {
 func nativeX11Bounds(x, y, w, h, rootw, rooth int) bool {
 	return C.am_x11_bounds(C.int(x), C.int(y), C.uint(w), C.uint(h), C.uint(rootw), C.uint(rooth)) != 0
 }
+
+func nativeX11DisplayMatches(env, reported string, probing, verified bool) bool {
+	e, r := C.CString(env), C.CString(reported)
+	defer C.free(unsafe.Pointer(e))
+	defer C.free(unsafe.Pointer(r))
+	var p, v C.gboolean
+	if probing {
+		p = 1
+	}
+	if verified {
+		v = 1
+	}
+	return C.am_x11_display_matches(e, r, p, v) != 0
+}
+
+func nativeX11PeerMatches(exe, expected, actual string) bool {
+	e, p, a := C.CString(exe), C.CString(expected), C.CString(actual)
+	defer C.free(unsafe.Pointer(e))
+	defer C.free(unsafe.Pointer(p))
+	defer C.free(unsafe.Pointer(a))
+	return C.am_x11_peer_matches(e, p, a) != 0
+}

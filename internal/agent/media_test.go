@@ -235,3 +235,63 @@ func TestSecureSenderRejectsWrongProof(t *testing.T) {
 		t.Fatal("invalid viewer proof allowed capture")
 	}
 }
+
+func TestMediaSenderSkipsIdenticalFrames(t *testing.T) {
+	f := newSenderFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	source := func(ctx context.Context, consume func(capture.Frame) error) error {
+		pixels := make([]byte, 32*16*4)
+		frame := capture.Frame{Width: 32, Height: 16, Pixels: pixels}
+		for i := 0; i < 4; i++ {
+			if i == 3 {
+				for j := range pixels {
+					pixels[j] = 255
+				}
+			}
+			if err := consume(frame); err != nil {
+				return err
+			}
+			timer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	go func() {
+		done <- RunMediaSender(ctx, f.state, f.grant(), f.server.Client(), func() bool { return true }, source)
+	}()
+	viewer := f.viewer(t)
+	readCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	for seq := uint64(1); seq <= 2; seq++ {
+		kind, data, err := viewer.Read(readCtx)
+		if err != nil || kind != websocket.MessageBinary {
+			t.Fatal("missing changed frame")
+		}
+		h, payload, err := media.ParseFrame(data)
+		if err != nil || h.Sequence != seq {
+			t.Fatal("unexpected sequence")
+		}
+		img, err := jpeg.Decode(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		red, _, _, _ := img.At(0, 0).RGBA()
+		if (seq == 1 && red != 0) || (seq == 2 && red < 60000) {
+			t.Fatal("identical frame sent or final changed frame lost")
+		}
+		ack, _ := media.MarshalAck(seq)
+		if err := viewer.Write(readCtx, websocket.MessageBinary, ack[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.h.StopDevice(f.session.Binding.Device)
+	_ = awaitSender(t, done)
+}

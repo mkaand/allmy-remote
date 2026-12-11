@@ -113,6 +113,20 @@ func runLinuxDesktop(auto bool) error {
 	var cancel, cancelKeyring context.CancelFunc
 	var keyringErr error
 	var remote *linuxRemoteOffer
+	readyMode := capture.NewReadyMode()
+	readyCtx, stopReady := context.WithCancel(ctx)
+	go readyMode.Run(readyCtx, func(message string) {
+		select {
+		case events <- desktopEvent{kind: "ready-status", text: message}:
+			C.desktop_wake()
+		case <-readyCtx.Done():
+		}
+	})
+	defer func() {
+		stopReady()
+		readyMode.Wait()
+	}()
+	readyPreference := false
 	stopRemote := func() {
 		if remote != nil {
 			remote.cancel()
@@ -161,12 +175,13 @@ func runLinuxDesktop(auto bool) error {
 		work, workCancel := context.WithCancel(ctx)
 		cancel = workCancel
 		busy, running = true, true
+		readyMode.Enable(readyPreference && os.Getenv("XDG_SESSION_TYPE") == "wayland")
 		desktopStatus("Connecting…")
 		refresh()
 		s := state
 		x11Consent := linuxX11Consent(s)
 		go func() {
-			probeErr := capture.PortalProbe(work)
+			probeErr := capture.PortalCapability(work)
 			if x11Consent && capture.X11Available(work) {
 				probeErr = nil
 			}
@@ -175,7 +190,7 @@ func runLinuxDesktop(auto bool) error {
 					if probeErr != nil {
 						message = "Connected; " + probeErr.Error()
 					} else {
-						message = "Connected; screen sharing available."
+						message = "Connected; screen sharing supported (local session checked on request)."
 					}
 				}
 				publish(desktopEvent{kind: "status", text: message})
@@ -183,7 +198,7 @@ func runLinuxDesktop(auto bool) error {
 			var handle agent.ViewHandler
 			if probeErr == nil {
 				handle = func(control context.Context, request agent.ViewRequest) {
-					runLinuxRemoteOffer(control, s, request, publish)
+					runLinuxRemoteOffer(control, s, request, publish, readyMode)
 				}
 			}
 			err := agent.RunWithMedia(work, s, http.DefaultClient, report, telemetry.LinuxCollector(), handle)
@@ -192,6 +207,7 @@ func runLinuxDesktop(auto bool) error {
 	}
 	quit := func() {
 		quitting = true
+		readyMode.Enable(false)
 		stopRemote()
 		if retryTimer != nil {
 			retryTimer.Stop()
@@ -225,6 +241,8 @@ func runLinuxDesktop(auto bool) error {
 					ready = event.err == nil
 					state = event.state
 					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
+					readyPreference = linuxReadyMode(state)
+					C.desktop_set_ready_mode(cbool(readyPreference))
 					if event.err != nil {
 						desktopStatus(event.err.Error())
 						C.desktop_show()
@@ -263,6 +281,8 @@ func runLinuxDesktop(auto bool) error {
 					} else {
 						state = event.state
 						C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
+						readyPreference = linuxReadyMode(state)
+						C.desktop_set_ready_mode(cbool(readyPreference))
 						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
 						desktopStatus("Paired; disconnected.")
 					}
@@ -275,11 +295,16 @@ func runLinuxDesktop(auto bool) error {
 					} else {
 						state = agent.State{}
 						C.desktop_set_x11_consent(0)
+						readyPreference = false
+						readyMode.Enable(false)
+						C.desktop_set_ready_mode(0)
 						startupEnabled = false
 						startupErr = nil
 						C.desktop_set_startup(0)
 						desktopStatus("Local enrollment removed. Revoke the device in the dashboard.")
 					}
+				case "ready-status":
+					desktopText(event.text, func(raw *C.char) { C.desktop_set_ready_status(raw) })
 				case "status":
 					if !quitting {
 						desktopStatus(event.text)
@@ -309,6 +334,7 @@ func runLinuxDesktop(auto bool) error {
 				case "stopped":
 					stopRemote()
 					busy, running = false, false
+					readyMode.Enable(false)
 					if cancel != nil {
 						cancel()
 						cancel = nil
@@ -370,6 +396,7 @@ func runLinuxDesktop(auto bool) error {
 			case C.ACTION_CONNECT:
 				connect()
 			case C.ACTION_DISCONNECT:
+				readyMode.Enable(false)
 				stopRemote()
 				if cancel != nil {
 					cancel()
@@ -393,6 +420,9 @@ func runLinuxDesktop(auto bool) error {
 						}
 						if err == nil {
 							err = setLinuxX11Consent(current, false)
+						}
+						if err == nil {
+							err = setLinuxReadyMode(current, false)
 						}
 						if err == nil {
 							err = clearLinuxEnrollment()
@@ -434,6 +464,20 @@ func runLinuxDesktop(auto bool) error {
 				if err := setLinuxX11Consent(state, enabled); err != nil {
 					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
 					desktopStatus("Could not save native X11 consent.")
+				}
+			case C.ACTION_READY_MODE:
+				enabled := C.desktop_ready_mode() != 0
+				if !ready || !state.Valid() || os.Getenv("XDG_SESSION_TYPE") != "wayland" ||
+					(enabled && !readyPreference && C.desktop_confirm_ready_mode() == 0) {
+					C.desktop_set_ready_mode(cbool(readyPreference))
+					continue
+				}
+				if err := setLinuxReadyMode(state, enabled); err != nil {
+					C.desktop_set_ready_mode(cbool(readyPreference))
+					desktopStatus("Could not save Remote Ready Mode preference.")
+				} else {
+					readyPreference = enabled
+					readyMode.Enable(enabled && running)
 				}
 			case C.ACTION_REMOTE_STOP:
 				stopRemote()

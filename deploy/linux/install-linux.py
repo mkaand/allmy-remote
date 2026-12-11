@@ -15,6 +15,7 @@ import tempfile
 BASE = "46.2-0ubuntu1"
 PATCHED = BASE + "+allmy1"
 PACKAGE = "xdg-desktop-portal-gnome"
+ORIGINAL_SHA256 = "0a1d5607e2229070678dbcbeb823dafdbb982dc05e7df8ef7afdf2616f219e8f"
 ROOT = Path("/var/lib/allmy-remote-install")
 BINARIES = ("allmy-agent", "allmy-remote", "allmy-credential-broker")
 TEMPLATES = ("provision-broker.sh", "allmy-remote-credential@.service",
@@ -150,6 +151,7 @@ def portal_install(bundle, base, apply):
         files = list(Path(work).glob("*.deb"))
         require(len(files) == 1, "Rollback download ambiguous")
         deb_identity(files[0], BASE)
+        require(digest(files[0]) == ORIGINAL_SHA256, "Original Ubuntu package checksum mismatch")
         shutil.copyfile(files[0], rollback)
         rollback.chmod(0o600)
     deb = bundle / "portal-backport.deb"
@@ -175,6 +177,7 @@ def install(args):
         require({p.name for p in ROOT.iterdir()} == {"portal-rollback.deb"} and installed() == PATCHED,
                 "Existing or partial installer state: reconcile before reinstall")
         protected(ROOT / "portal-rollback.deb")
+        require(digest(ROOT / "portal-rollback.deb") == ORIGINAL_SHA256, "Rollback checksum mismatch")
     for dest in SHARED:
         require(not os.path.lexists(dest), "Existing installation: " + dest)
     for path in ("/etc/allmy-remote/credentials/" + uid + ".mode",
@@ -217,11 +220,13 @@ def uninstall(args):
     # This is step two. Local user must run wipe-local first and revoke server
     # enrollment. Verify empty broker vault via its authenticated client.
     require(args.confirm_local_wipe, "Explicit local wipe and dashboard revoke confirmation required")
-    run("runuser", "-u", "#" + uid, "--", "env", "XDG_RUNTIME_DIR=/run/user/" + uid,
-        "/usr/local/bin/allmy-agent", "verify-empty-broker")
     for dest, name in SHARED.items():
         protected(Path(dest))
         require(digest(dest) == data["files"][name], "Changed installed file: " + dest)
+    account = run("getent", "passwd", uid, capture=True).strip().split(":")
+    require(len(account) == 7 and account[2] == uid and account[0], "Desktop account not found")
+    run("runuser", "-u", account[0], "--", "env", "XDG_RUNTIME_DIR=/run/user/" + uid,
+        "/usr/local/bin/allmy-agent", "verify-empty-broker")
     creds = Path("/etc/allmy-remote/credentials")
     root_dir(creds)
     # Single-user installer. Refuse any other credential marker or key.
@@ -267,6 +272,7 @@ def rollback(args):
     path = ROOT / "portal-rollback.deb"
     protected(path)
     deb_identity(path, BASE)
+    require(digest(path) == ORIGINAL_SHA256, "Rollback checksum mismatch")
     require(installed() == PATCHED, "Refusing to downgrade unknown/newer portal package")
     require(not newer(official_latest() or BASE, BASE), "Newer repository package available; prefer it")
     run("apt-get", "-y", "--no-remove", "--allow-downgrades", "install", str(path))

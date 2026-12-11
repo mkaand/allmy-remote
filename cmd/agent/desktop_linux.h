@@ -8,12 +8,13 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT, ACTION_READY_MODE };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry, *grant_label;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *menu_connect, *menu_disconnect;
 static GtkWidget *menu_remote_stop, *remote_stop_button, *remote_notice, *x11_consent;
+static GtkWidget *ready_mode, *ready_row, *ready_status;
 static gboolean remote_active;
 static AppIndicator *indicator;
 static GSettings *system_settings;
@@ -132,6 +133,10 @@ static GdkPixbuf *load_logo(const unsigned char *data, size_t size) {
     g_object_unref(loader);
     return scaled;
 }
+static void ready_changed(GObject *widget, GParamSpec *spec, gpointer data) {
+    (void)widget; (void)spec; (void)data;
+    queue_action(ACTION_READY_MODE);
+}
 static int desktop_init(const unsigned char *light, size_t light_size,
                         const unsigned char *dark, size_t dark_size, int auto_start, const char *version) {
     if (!gtk_init_check(NULL, NULL)) return 0;
@@ -197,6 +202,29 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_box_pack_start(GTK_BOX(box), x11_consent, FALSE, FALSE, 0);
     g_signal_connect(x11_consent, "toggled", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_X11_CONSENT));
     gtk_widget_set_no_show_all(x11_consent, TRUE);
+    ready_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_pack_start(GTK_BOX(box), ready_row, FALSE, FALSE, 0);
+    GtkWidget *ready_label = gtk_label_new("Remote Ready Mode");
+    gtk_label_set_xalign(GTK_LABEL(ready_label), 0.0);
+    gtk_box_pack_start(GTK_BOX(ready_row), ready_label, TRUE, TRUE, 0);
+    ready_mode = gtk_switch_new();
+    gtk_widget_set_halign(ready_mode, GTK_ALIGN_END);
+    gtk_style_context_add_class(gtk_widget_get_style_context(ready_mode), "allmy-ready-switch");
+    GtkCssProvider *ready_css = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(ready_css,
+        "switch.allmy-ready-switch { border-radius: 20px; } "
+        "switch.allmy-ready-switch slider { border-radius: 20px; } "
+        "switch.allmy-ready-switch:checked { background-color: #34c759; background-image: none; border-color: #34c759; }", -1, NULL);
+    gtk_style_context_add_provider(gtk_widget_get_style_context(ready_mode),
+        GTK_STYLE_PROVIDER(ready_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(ready_css);
+    gtk_box_pack_end(GTK_BOX(ready_row), ready_mode, FALSE, FALSE, 0);
+    g_signal_connect(ready_mode, "notify::active", G_CALLBACK(ready_changed), NULL);
+    gtk_widget_show_all(ready_row);
+    gtk_widget_set_no_show_all(ready_row, TRUE);
+    ready_status = add_label(box, "Remote Ready Mode: Off");
+    gtk_label_set_line_wrap(GTK_LABEL(ready_status), TRUE);
+    gtk_widget_set_no_show_all(ready_status, TRUE);
     hide_button = add_button(box, "Minimize to tray", ACTION_HIDE);
     add_label(box, "Appearance");
     theme = gtk_combo_box_text_new();
@@ -271,6 +299,10 @@ static void desktop_set_state(int ready, int paired, int busy, int connected) {
     gtk_widget_set_sensitive(startup, ready && paired && !busy);
     gtk_widget_set_visible(x11_consent, ready && paired && g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") == 0);
     gtk_widget_set_sensitive(x11_consent, ready && paired && !busy);
+    gboolean ready_visible = ready && paired && g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") == 0;
+    gtk_widget_set_visible(ready_row, ready_visible);
+    gtk_widget_set_visible(ready_status, ready_visible);
+    gtk_widget_set_sensitive(ready_mode, ready_visible && (!busy || connected));
     gtk_widget_set_sensitive(menu_connect, ready && paired && !busy);
     gtk_widget_set_sensitive(menu_disconnect, connected);
     auto_hide_ready = ready && paired && connected;
@@ -298,6 +330,26 @@ static int desktop_confirm_x11(void) {
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,
         GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
         "Allow this enrollment to view the native X11 primary display without a per-session portal prompt? Only an active unlocked local session is eligible. Revoke by disconnecting and disabling this preference.");
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    return response == GTK_RESPONSE_OK;
+}
+static void desktop_set_ready_mode(int enabled) {
+    updating = TRUE;
+    gtk_switch_set_active(GTK_SWITCH(ready_mode), enabled);
+    updating = FALSE;
+}
+static int desktop_ready_mode(void) { return gtk_switch_get_active(GTK_SWITCH(ready_mode)); }
+static void desktop_set_ready_status(const char *message) {
+    gtk_label_set_text(GTK_LABEL(ready_status), message);
+}
+static int desktop_confirm_ready_mode(void) {
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,
+        GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+        "Remote Ready Mode prevents automatic idle locking while the connected agent runs. "
+        "The monitor may sleep independently and wake during a remote view. Anyone with physical access "
+        "can use the unlocked desktop. Manual lock remains protected. Enable only in a trusted location?");
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
     int response = gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
     return response == GTK_RESPONSE_OK;

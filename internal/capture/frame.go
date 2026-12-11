@@ -3,6 +3,8 @@
 package capture
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"time"
 )
@@ -26,6 +28,25 @@ type Frame struct {
 	Width, Height  int
 	Pixels         []byte
 	PointerVisible bool
+}
+
+// Fingerprint identifies an exact borrowed frame, including its geometry.
+// Retain only the digest within the current authorized sender session, not
+// a second full-resolution pixel buffer. Never log or persist this digest.
+func (f Frame) Fingerprint() ([32]byte, error) {
+	var digest [32]byte
+	n, err := frameSize(f.Width, f.Height)
+	if err != nil || len(f.Pixels) != n {
+		return digest, ErrUnsupported
+	}
+	var geometry [8]byte
+	binary.BigEndian.PutUint32(geometry[:4], uint32(f.Width))
+	binary.BigEndian.PutUint32(geometry[4:], uint32(f.Height))
+	h := sha256.New()
+	_, _ = h.Write(geometry[:])
+	_, _ = h.Write(f.Pixels)
+	h.Sum(digest[:0])
+	return digest, nil
 }
 
 func frameSize(width, height int) (int, error) {

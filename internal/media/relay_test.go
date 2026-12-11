@@ -193,10 +193,59 @@ func TestFrameQueueLatestAndClear(t *testing.T) {
 func TestRateAdmission(t *testing.T) {
 	var r frameRate
 	now := time.Unix(1, 0)
-	if !r.allow(now) || !r.allow(now) || r.allow(now) ||
-		r.allow(now.Add(50*time.Millisecond)) || !r.allow(now.Add(100*time.Millisecond)) {
-		t.Fatal("rate bound violated")
+	for i := 0; i < 3*MaxFPS; i++ {
+		if !r.allow(now) {
+			t.Fatal("bounded jitter burst rejected")
+		}
 	}
+	if r.allow(now) || r.allow(now.Add(frameInterval/2)) || !r.allow(now.Add(frameInterval)) {
+		t.Fatal("ingress abuse budget violated")
+	}
+	for i := 2; i <= 1000; i++ {
+		if !r.allow(now.Add(time.Duration(i) * frameInterval)) {
+			t.Fatal("sustainable rate rejected")
+		}
+	}
+}
+
+func TestRateSustainedExcessRejected(t *testing.T) {
+	var r frameRate
+	now := time.Unix(1, 0)
+	for i := 0; i < 100; i++ {
+		if !r.allow(now.Add(time.Duration(i) * frameInterval / 2)) {
+			return
+		}
+	}
+	t.Fatal("sustained excess was not rejected")
+}
+
+func TestRelayBurstRetainsLatest(t *testing.T) {
+	f := newFixture(t)
+	agent, viewer := f.connect(t)
+	// An initial ACK plus a bounded network burst. No more frames follow,
+	// so dropping the final frame would leave a permanently stale view.
+	writeBinary(t, agent, makeMessage(t, 1, []byte{1}))
+	_ = readBinary(t, viewer)
+	acknowledge(t, viewer, 1)
+	const latest = 13
+	for n := uint64(2); n <= latest; n++ {
+		writeBinary(t, agent, makeMessage(t, n, []byte{byte(n)}))
+	}
+	var previous uint64 = 1
+	for previous < latest {
+		h, payload, err := ParseFrame(readBinary(t, viewer))
+		if err != nil || h.Sequence <= previous || h.Sequence > latest ||
+			len(payload) != 1 || payload[0] != byte(h.Sequence) {
+			t.Fatal("invalid coalesced frame")
+		}
+		previous = h.Sequence
+		acknowledge(t, viewer, previous)
+	}
+	if signalClosed(f.s.Done) {
+		t.Fatal("transient burst terminated session")
+	}
+	f.h.StopOperator(f.s.Binding.Operator)
+	waitSignal(t, f.s.Done)
 }
 
 func TestRelayRoundTripAndStop(t *testing.T) {

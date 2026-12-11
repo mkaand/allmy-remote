@@ -40,3 +40,30 @@ func TestFrameBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameFingerprint(t *testing.T) {
+	pixels := make([]byte, 16)
+	frame := Frame{Width: 2, Height: 2, Pixels: pixels}
+	first, err := frame.Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := frame.Fingerprint()
+	if err != nil || first != same {
+		t.Fatal("identical frame changed fingerprint")
+	}
+	pixels[0] = 1
+	changed, err := frame.Fingerprint()
+	if err != nil || first == changed {
+		t.Fatal("pixel change missed")
+	}
+	frame.Width, frame.Height = 1, 4
+	geometry, err := frame.Fingerprint()
+	if err != nil || changed == geometry {
+		t.Fatal("geometry change missed")
+	}
+	frame.Pixels = pixels[:15]
+	if _, err := frame.Fingerprint(); !errors.Is(err, ErrUnsupported) {
+		t.Fatal("invalid frame fingerprinted")
+	}
+}

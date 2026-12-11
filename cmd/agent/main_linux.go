@@ -104,7 +104,7 @@ func runLinux() error {
 		return runLinuxDesktop(len(os.Args) == 2)
 	}
 	if len(os.Args) < 2 {
-		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | migrate-credentials | finalize-credentials | --version")
+		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | migrate-credentials | finalize-credentials | wipe-local --confirm-revoked | --version")
 	}
 	var origin string
 	switch os.Args[1] {
@@ -120,7 +120,11 @@ func runLinux() error {
 		if err != nil {
 			return err
 		}
-	case "run", "unpair", "migrate-credentials", "finalize-credentials":
+	case "wipe-local":
+		if len(os.Args) != 3 || os.Args[2] != "--confirm-revoked" {
+			return errors.New("revoke this device in the dashboard first; use wipe-local --confirm-revoked")
+		}
+	case "run", "unpair", "migrate-credentials", "finalize-credentials", "verify-empty-broker":
 		if len(os.Args) != 2 {
 			return errors.New("unexpected arguments")
 		}
@@ -135,6 +139,18 @@ func runLinux() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch os.Args[1] {
+	case "verify-empty-broker":
+		if credentialMode != modeBroker {
+			return errCredentialPolicy
+		}
+		_, exists, err := brokerEnrollment(ctx)
+		if err != nil || exists {
+			return errors.New("broker enrollment not verified empty")
+		}
+		fmt.Println("Broker enrollment verified empty.")
+		return nil
+	case "wipe-local":
+		return wipeLinuxLocal(ctx)
 	case "migrate-credentials":
 		return migrateLinuxCredentials(ctx)
 	case "finalize-credentials":

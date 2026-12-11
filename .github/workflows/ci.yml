@@ -262,10 +262,58 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-installer:
+    name: Linux installer and Noble compatibility package
+    needs: [linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Installer policy tests
+        run: |
+          python3 -m unittest discover -s tests -p test_linux_installer.py -v
+          bash -n deploy/linux/build-portal-backport.sh
+      - name: Noble build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential devscripts equivs fakeroot quilt curl ca-certificates
+      - name: Assemble same-revision installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/linux-installer"
+          mkdir -p "$bundle"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$bundle"
+          cd "$bundle"
+          sha256sum --strict -c SHA256SUMS
+          grep -qx "revision=$GITHUB_SHA" BUILD-INFO
+          grep -qx "version=v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" BUILD-INFO
+          grep -qx 'platform=linux/amd64' BUILD-INFO
+          cd "$GITHUB_WORKSPACE"
+          bash deploy/linux/build-portal-backport.sh "$bundle"
+          cp deploy/credentials/provision-broker.sh deploy/credentials/allmy-remote-credential@.service deploy/credentials/allmy-remote-credential@.socket deploy/credentials/allmy-remote-credential-legacy.conf "$bundle/"
+          cp deploy/linux/install-linux.py deploy/linux/build-portal-backport.sh deploy/linux/com.allmy.Remote.desktop "$bundle/"
+          cd "$bundle"
+          sha256sum -- * > INSTALL-SHA256SUMS
+          sha256sum --strict -c INSTALL-SHA256SUMS
+          sha256sum INSTALL-SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-remote-linux-installer
+          path: ${{ runner.temp }}/linux-installer/
+          if-no-files-found: error
+          retention-days: 7
+
   publish-preview:
     name: Publish verified GHCR preview
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
-    needs: [core, windows-agent, linux-agent, agent-release-set]
+    needs: [core, windows-agent, linux-agent, agent-release-set, linux-installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

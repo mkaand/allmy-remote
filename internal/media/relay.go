@@ -91,24 +91,31 @@ func (q *frameQueue) clear() {
 	}
 }
 
-// A burst allowance of two accommodates network jitter. Sustained admission
-// is 10 frames/s; over-budget senders are disconnected, not queued.
+// The ingress abuse guard permits up to three seconds of accumulated
+// frames after transport jitter. The sustained budget is unchanged at
+// MaxFPS. The separate paced writer coalesces bursts into the existing
+// one-packet pending queue, retaining the newest frame.
+const (
+	frameInterval = time.Second / MaxFPS
+	frameBurst    = 3 * time.Second
+)
+
 type frameRate struct {
 	last   time.Time
-	credit float64
+	credit time.Duration
 }
 
 func (r *frameRate) allow(now time.Time) bool {
 	if r.last.IsZero() {
-		r.credit = 2
+		r.credit = frameBurst
 	} else {
-		r.credit = min(2, r.credit+now.Sub(r.last).Seconds()*MaxFPS)
+		r.credit = min(frameBurst, r.credit+max(0, now.Sub(r.last)))
 	}
 	r.last = now
-	if r.credit < 1 {
+	if r.credit < frameInterval {
 		return false
 	}
-	r.credit--
+	r.credit -= frameInterval
 	return true
 }
 
@@ -217,7 +224,19 @@ func readViewer(ctx context.Context, viewer *websocket.Conn, expected *atomic.Ui
 }
 
 func writeViewer(ctx context.Context, viewer *websocket.Conn, q *frameQueue, expected *atomic.Uint64, ack <-chan struct{}) string {
+	var lastWrite time.Time
 	for {
+		// Wait before taking the pending packet so a burst can replace stale
+		// frames even when no ACK is outstanding. Do not allocate more buffers.
+		if remaining := frameInterval - time.Since(lastWrite); remaining > 0 {
+			timer := time.NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "context_" + DiagnosticError(ctx.Err())
+			case <-timer.C:
+			}
+		}
 		var p packet
 		select {
 		case <-ctx.Done():
@@ -229,6 +248,7 @@ func writeViewer(ctx context.Context, viewer *websocket.Conn, q *frameQueue, exp
 			return "context_" + DiagnosticError(ctx.Err())
 		}
 		expected.Store(p.seq)
+		lastWrite = time.Now()
 		writeCtx, cancel := context.WithTimeout(ctx, WriteTimeout)
 		err := viewer.Write(writeCtx, websocket.MessageBinary, p.data)
 		cancel()

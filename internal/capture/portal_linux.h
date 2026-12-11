@@ -529,8 +529,9 @@ static am_portal *am_portal_new(void) {
 
 static void am_portal_cancel(am_portal *p) { g_cancellable_cancel(p->cancel); }
 
-static int am_portal_probe(am_portal *p) {
-    if (!am_open_login(p)) return 0;
+// Capability is distinct from current lock state. It creates no session
+// and reads no pixels; the actual capture path still checks the local login.
+static int am_portal_capability(am_portal *p) {
     p->diagnostic = "ScreenCast portal unavailable";
     p->bus = am_private_bus(p->cancel);
     if (!p->bus) return 0;
@@ -560,6 +561,12 @@ static int am_portal_probe(am_portal *p) {
     g_variant_unref(value);
     g_variant_unref(reply);
     if (!supported) return 0;
+    p->diagnostic = NULL;
+    return 1;
+}
+
+static int am_portal_probe(am_portal *p) {
+    if (!am_open_login(p) || !am_portal_capability(p)) return 0;
     p->diagnostic = "local graphical session unavailable";
     if (!am_login_ok(p)) return 0;
     p->diagnostic = NULL;

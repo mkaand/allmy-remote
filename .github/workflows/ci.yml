@@ -280,6 +280,12 @@ jobs:
           bash -n deploy/linux/build-portal-backport.sh
       - name: Noble build dependencies
         run: |
+          set -euo pipefail
+          # Scope APT to the Ubuntu sources on this disposable hosted runner.
+          # Third-party runner repositories (e.g. Microsoft) are unnecessary
+          # for this build. Keep normal Ubuntu archive signature validation.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99-allmy-ci-ubuntu-only >/dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential devscripts equivs fakeroot quilt curl ca-certificates
       - name: Assemble same-revision installer

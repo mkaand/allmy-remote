@@ -93,7 +93,7 @@ func TestNativeX11FailureDiagnostics(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		depthOK, visualOK, sizeOK int
-		want                     string
+		want                      string
 	}{
 		{0, 1, 1, "X11 frame depth mismatch"},
 		{1, 0, 1, "X11 frame visual mismatch"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,6 +47,7 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 	if !state.Valid() || (secure == nil && !media.IsolatedOrigin(state.Origin)) || !token(grant.Session, 32) || !token(grant.Ticket, 32) || base == nil || allowed == nil || source == nil || ctx.Err() != nil || !allowed() {
 		return errors.New("media session unavailable")
 	}
+	ref := media.DiagnosticRef(grant.Session)
 	protocol := media.Protocol
 	startSize := media.StartSize
 	if secure != nil {
@@ -92,7 +94,13 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 		defer workers.Done()
 		defer cancel()
 		// Service control frames; any further application message is invalid.
-		_, _, _ = conn.Read(sessionCtx)
+		_, data, readErr := conn.Read(sessionCtx)
+		clear(data)
+		reason := media.DiagnosticError(readErr)
+		if readErr == nil {
+			reason = "unexpected_message"
+		}
+		log.Printf("media ref=%s stage=agent_socket_read_end reason=%s", ref, reason)
 	}()
 	go func() {
 		defer workers.Done()
@@ -108,6 +116,7 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 				err := conn.Ping(pingCtx)
 				stop()
 				if err != nil {
+					log.Printf("media ref=%s stage=agent_ping_end reason=%s", ref, media.DiagnosticError(err))
 					return
 				}
 			}
@@ -140,7 +149,15 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 	if err := check(); err != nil {
 		return err
 	}
-	return source(sessionCtx, func(frame capture.Frame) error {
+	log.Printf("media ref=%s stage=agent_capture_start", ref)
+	callbackFailure := false
+	err = source(sessionCtx, func(frame capture.Frame) (frameErr error) {
+		defer func() {
+			if frameErr != nil {
+				callbackFailure = true
+				log.Printf("media ref=%s stage=agent_frame_callback_end reason=%s", ref, media.DiagnosticError(frameErr))
+			}
+		}()
 		if err := check(); err != nil {
 			return err
 		}
@@ -181,7 +198,14 @@ func runMediaSender(ctx context.Context, state State, grant MediaGrant, base *ht
 			defer clear(message)
 			writeCtx, stop := context.WithTimeout(sessionCtx, media.WriteTimeout)
 			defer stop()
-			return conn.Write(writeCtx, websocket.MessageBinary, message)
+			err := conn.Write(writeCtx, websocket.MessageBinary, message)
+			if err != nil {
+				log.Printf("media ref=%s stage=agent_media_write_end reason=%s", ref, media.DiagnosticError(err))
+			}
+			return err
 		})
 	})
+	log.Printf("media ref=%s stage=agent_capture_end reason=%s callback_failure=%t media_context=%s control_context=%s",
+		ref, media.DiagnosticError(err), callbackFailure, media.DiagnosticError(sessionCtx.Err()), media.DiagnosticError(ctx.Err()))
+	return err
 }

@@ -167,6 +167,66 @@ func TestPortalRestoreLifecycle(t *testing.T) {
 	}
 }
 
+func TestGNOMEScreenShieldGate(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		shell, active, want int
+	}{
+		{"other desktop", 0, -1, 1},
+		{"GNOME awake", 1, 0, 1},
+		{"GNOME idle shield", 1, 1, 0},
+		{"GNOME state unknown", 1, -1, -1},
+		{"desktop detection failure", -1, -1, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nativeGNOMEGate(tc.shell, tc.active); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScreenShieldRestoreProtection(t *testing.T) {
+	for _, when := range []string{"prepare", "before SelectSources", "before Start"} {
+		t.Run(when, func(t *testing.T) {
+			var events []string
+			blocked := &PortalStageError{Stage: "GNOME screen shield active; wake locally"}
+			err := portalSetup(context.Background(), func(context.Context) (string, bool, error) {
+				events = append(events, "take")
+				return "old", true, nil
+			}, func(_ context.Context, token string) error {
+				events = append(events, "save:"+token)
+				return nil
+			}, func() (bool, error) {
+				events = append(events, "prepare")
+				if when == "prepare" && nativeGNOMEGate(1, 1) == 0 {
+					return false, blocked
+				}
+				return true, nil
+			}, func(string, bool) (portalStartResult, error) {
+				events = append(events, "start")
+				if nativeGNOMEGate(1, 1) != 0 {
+					t.Fatal("active shield accepted")
+				}
+				return portalStartResult{dispatched: when == "before Start"}, blocked
+			}, func() error {
+				t.Fatal("unexpected PipeWire connection")
+				return nil
+			})
+			want := []string{"prepare"}
+			if when != "prepare" {
+				want = append(want, "take", "start")
+				if when == "before SelectSources" {
+					want = append(want, "save:old")
+				}
+			}
+			if !errors.Is(err, blocked) || !reflect.DeepEqual(events, want) {
+				t.Fatalf("events=%v error=%v; want %v", events, err, want)
+			}
+		})
+	}
+}
+
 func TestPortalBackendLoss(t *testing.T) {
 	const backend = "org.freedesktop.impl.portal.desktop.gnome"
 	if !nativePortalBackendLost(backend, ":1.2", "") ||

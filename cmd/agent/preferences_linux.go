@@ -213,3 +213,46 @@ func setLinuxX11Consent(state agent.State, enabled bool) error {
 	}
 	return writeLinuxConfig(path, []byte(x11ConsentValue(state)))
 }
+
+func readyModePath() (string, error) {
+	dir, err := linuxConfigRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "allmy-remote", "ready-mode"), nil
+}
+
+func readyModeValue(state agent.State) string {
+	sum := sha256.Sum256([]byte(state.Origin + "\n" + state.ID))
+	return fmt.Sprintf("gnome-ready-v1:%x\n", sum)
+}
+
+func linuxReadyMode(state agent.State) bool {
+	path, err := readyModePath()
+	if err != nil || !state.Valid() {
+		return false
+	}
+	data, err := readOwnedFile(path, 128)
+	return err == nil && string(data) == readyModeValue(state)
+}
+
+func setLinuxReadyMode(state agent.State, enabled bool) error {
+	path, err := readyModePath()
+	if err != nil {
+		return err
+	}
+	if _, err := readOwnedFile(path, 128); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !enabled {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !state.Valid() {
+		return errors.New("valid enrollment required")
+	}
+	return writeLinuxConfig(path, []byte(readyModeValue(state)))
+}

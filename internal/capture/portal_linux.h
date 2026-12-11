@@ -28,7 +28,7 @@ typedef struct {
     gchar *session, *login_session, *owner, *restore_token;
     guint closed_sub, owner_sub, backend_sub;
     guint32 portal_version;
-    gboolean closed, backend_lost, select_dispatched;
+    gboolean closed, backend_lost, select_dispatched, gnome_seen;
     uint32_t node;
     const gchar *diagnostic;
     struct pw_thread_loop *loop;
@@ -147,10 +147,58 @@ static GDBusConnection *am_private_bus(GCancellable *cancel) {
 // avoiding the early-Response race. Older unpredictable handles are rejected.
 static gboolean am_login_ok(am_portal *p);
 
+// GNOME's idle ScreenShield can inhibit Mutter remote access even when
+// logind LockedHint is false. Read its state only. Never deactivate the
+// shield, simulate input, unlock, inhibit idle, or change display settings.
+// A missing GNOME Shell on a non-GNOME desktop is not a capture restriction.
+static int am_gnome_gate(int shell, int active) {
+    if (shell == 0) return 1;
+    if (shell != 1 || (active != 0 && active != 1)) return -1;
+    return active ? 0 : 1;
+}
+
+static gboolean am_gnome_ready(am_portal *p) {
+    GVariant *reply = g_dbus_connection_call_sync(p->bus, "org.freedesktop.DBus",
+        "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+        g_variant_new("(s)", "org.gnome.Shell"), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 750, p->cancel, NULL);
+    int shell = -1, active = -1;
+    if (reply) {
+        gboolean present;
+        g_variant_get(reply, "(b)", &present);
+        shell = present ? 1 : 0;
+        g_variant_unref(reply);
+    }
+    if (shell == 1) {
+        p->gnome_seen = TRUE;
+        reply = g_dbus_connection_call_sync(p->bus, "org.gnome.ScreenSaver",
+            "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "GetActive",
+            NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
+            750, p->cancel, NULL);
+        if (reply) {
+            gboolean shield;
+            g_variant_get(reply, "(b)", &shield);
+            active = shield ? 1 : 0;
+            g_variant_unref(reply);
+        }
+    } else if (p->gnome_seen) {
+        // Do not downgrade a disappearing GNOME Shell to another desktop.
+        shell = -1;
+    }
+    int gate = am_gnome_gate(shell, active);
+    if (gate == 1) return TRUE;
+    p->diagnostic = gate == 0 ? "GNOME screen shield active; wake locally" :
+        "desktop screen shield state unavailable";
+    g_message("allmy capture portal screen_shield=%s select_dispatched=%d",
+        gate == 0 ? "active" : "unknown", p->select_dispatched);
+    return FALSE;
+}
+
 static GVariant *am_request(am_portal *p, const gchar *method,
                             const gchar *token, GVariant *parameters) {
     p->diagnostic = method;
-    if (!am_alive(p) || !am_login_ok(p)) {
+    if (!am_alive(p) || !am_login_ok(p) || !am_gnome_ready(p) ||
+        !am_alive(p) || !am_login_ok(p)) {
         g_variant_unref(g_variant_ref_sink(parameters));
         return NULL;
     }
@@ -567,7 +615,8 @@ static int am_portal_prepare(am_portal *p) {
     }
     if (value) g_variant_unref(value);
     g_variant_unref(results);
-    if (!matched || !am_alive(p) || !am_login_ok(p)) return 0;
+    if (!matched || !am_alive(p) || !am_login_ok(p) ||
+        !am_gnome_ready(p) || !am_alive(p) || !am_login_ok(p)) return 0;
     return 1;
 }
 

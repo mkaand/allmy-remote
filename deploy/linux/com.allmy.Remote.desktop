@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AllMy Remote
+Comment=Self-hosted device presence and authorized remote viewing
+Exec=/usr/local/bin/allmy-remote
+Icon=computer
+Terminal=false
+Categories=Network;RemoteAccess;

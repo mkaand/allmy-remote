@@ -157,3 +157,18 @@ Isolated TLS acceptance tests cover disabled routes, old-control denial,
 operator cookie and Origin checks, purpose-specific offers and control keys,
 exclusive live records, one-use viewer ticket delivery and cancellation on
 login replacement. Native client and UI integration are not included yet.
+
+### Shared agent integration
+
+RunWithInteractive preserves existing RunWithMedia/telemetry callers. Only an
+explicit terminal handler advertises the terminal control capability; desktop
+and terminal offers share a single exclusive worker. TerminalRequest.Run is
+single-use, checks local permission, obtains a purpose-bound ticket, attaches
+using TLS and the terminal subprotocol, authenticates the browser Ready proof,
+then starts a caller-supplied native PTY at 80x24. The GUI must supply a fixed
+native starter and a concurrency-safe permission gate, cancel on local Stop,
+and reconnect capability on opt-out. Input is bounded to eight pending packets;
+permission withdrawal, backpressure or transport failure cancels and closes the
+PTY before joining workers. Output/exit is encrypted; no command or payload
+logging is added. No current GUI or CLI advertises terminal yet. Native UI,
+preference handling, update deferral and production activation are still gated.

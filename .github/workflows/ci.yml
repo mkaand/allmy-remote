@@ -58,6 +58,8 @@ jobs:
         run: go test -mod=readonly -race ./...
       - name: Media parser fuzz
         run: go test -mod=readonly ./internal/media -run '^$' -fuzz '^FuzzParseFrame$' -fuzztime=5s -parallel=2
+      - name: Terminal packet parser fuzz
+        run: go test -mod=readonly ./internal/terminal -run '^$' -fuzz '^FuzzParsePacket$' -fuzztime=5s -parallel=2
       - name: Synthetic media performance and recovery
         env:
           ALLMY_MEDIA_PERF: '1'
@@ -143,7 +145,7 @@ jobs:
         run: |
           python tools/windows_icon.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/capture ./cmd/agent
+          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent
       - name: Capture encoding benchmark
         run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
       - name: Agent build
@@ -204,7 +206,7 @@ jobs:
       - name: Linux agent tests
         run: |
           go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture
-          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/telemetry ./internal/capture ./cmd/agent
+          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/telemetry ./internal/capture ./cmd/agent
           ALLMY_LINUX_GUI_SMOKE=1 xvfb-run -a go test -mod=readonly -tags linuxdesktop ./cmd/agent -run '^TestLinuxDesktopSmoke$' -count=1
       - name: Linux amd64 agent build
         run: |

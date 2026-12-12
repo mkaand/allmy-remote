@@ -217,3 +217,19 @@ packets. The renderer and Dashboard button are not wired yet. An xterm.js
 version and its style injection behavior under the existing strict CSP must
 be verified before adding the locked dependency; do not relax global CSP or
 use a CDN. Production enablement remains separate.
+
+### Pinned emulator candidate and CSP acceptance
+
+The xterm.js 5.5.0 and Fit 0.10.0 candidate is pinned to SHA-512 npm lockfile
+values cross-checked against independent public project lockfiles. CI npm ci
+must verify the downloaded bytes; direct registry access was unavailable in
+this development environment. Upstream issue #4445 identifies dynamically
+injected style elements as incompatible with strict CSP. A build plugin targets
+only the two reviewed DOM-renderer creation sites and substitutes constructed
+CSSStyleSheet objects, failing if the package shape differs. No global DOM
+interception, external CDN or unsafe-inline is introduced. Local Chromium/WebKit
+fixtures test actual CSP, output, keyboard, resize, theme and stylesheet disposal.
+This candidate is not imported into the production Dashboard bundle yet.
+Integrate only after the browser gate passes. OSC title, hyperlink and clipboard
+handlers are blocked by the adapter. Security and compatibility acceptance remain
+required before release.

@@ -85,6 +85,9 @@ func readLinuxGrant(ctx context.Context) (string, error) {
 }
 
 func runLinux() error {
+	if len(os.Args) == 3 && os.Args[1] == linuxUpdateService {
+		return runLinuxUpdateService(os.Args[2])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("v" + agentVersion)
 		return nil

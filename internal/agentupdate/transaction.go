@@ -110,8 +110,9 @@ func BeginPending(root string, stage Stage, candidate Candidate, current string,
 
 // OpenPending reauthenticates the marker and every new binary before recovery.
 // Equal versions are allowed only here, because the GUI may already have
-// been replaced before completion was recorded.
-func OpenPending(root, current, platform string, serverSequence uint64, key ed25519.PublicKey) (*Pending, error) {
+// been replaced before completion was recorded. Compatibility was checked at
+// the commit boundary; recovery must not depend on the server being reachable.
+func OpenPending(root, current, platform string, key ed25519.PublicKey) (*Pending, error) {
 	if err := privateDirectory(root); err != nil {
 		return nil, err
 	}
@@ -140,7 +141,7 @@ func OpenPending(root, current, platform string, serverSequence uint64, key ed25
 		return nil, err
 	}
 	next, err := ParseVersion(m.Version)
-	if err != nil || old.NewerThan(next) || serverSequence < m.MinServer || serverSequence > m.MaxServer {
+	if err != nil || old.NewerThan(next) {
 		return nil, errors.New("pending release is no longer eligible")
 	}
 	p, ok := m.Platforms[platform]
@@ -229,9 +230,10 @@ func prepareReplacement(source, target string, want File) error {
 		return err
 	}
 	n, copyErr := io.Copy(dst, io.LimitReader(src, want.Bytes+1))
+	modeErr := dst.Chmod(0755)
 	syncErr := dst.Sync()
 	closeErr := dst.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil || n != want.Bytes || !fileMatches(target, want) {
+	if copyErr != nil || modeErr != nil || syncErr != nil || closeErr != nil || n != want.Bytes || !fileMatches(target, want) {
 		_ = os.Remove(target)
 		return errors.New("replacement staging failed")
 	}

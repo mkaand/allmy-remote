@@ -57,7 +57,7 @@ func TestForwardOnlyRecovery(t *testing.T) {
 	for _, platform := range []string{"windows/amd64", "linux/amd64"} {
 		t.Run(platform, func(t *testing.T) {
 			root, targets, key := pendingFixture(t, platform)
-			p, err := OpenPending(root, "0.2.0-preview.155.1", platform, 155, key)
+			p, err := OpenPending(root, "0.2.0-preview.155.1", platform, key)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +76,7 @@ func TestForwardOnlyRecovery(t *testing.T) {
 			if err != nil || string(data) != "test binary "+p.order()[0] {
 				t.Fatal("first installed binary not preserved")
 			}
-			p, err = OpenPending(root, "0.2.0-preview.155.1", platform, 155, key)
+			p, err = OpenPending(root, "0.2.0-preview.155.1", platform, key)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +84,7 @@ func TestForwardOnlyRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Simulate a crash after GUI replacement, before final cleanup.
-			p, err = OpenPending(root, p.Version(), platform, 155, key)
+			p, err = OpenPending(root, p.Version(), platform, key)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,13 +105,13 @@ func TestForwardOnlyRecovery(t *testing.T) {
 
 func TestPendingRejectsTamperingAndDowngrade(t *testing.T) {
 	root, targets, key := pendingFixture(t, "windows/amd64")
-	if _, err := OpenPending(root, "0.2.0-preview.157.1", "windows/amd64", 155, key); err == nil {
+	if _, err := OpenPending(root, "0.2.0-preview.157.1", "windows/amd64", key); err == nil {
 		t.Fatal("accepted pending downgrade")
 	}
 	if err := os.WriteFile(filepath.Join(root, pendingName, "binaries", "allmy-agent.exe"), []byte("altered"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenPending(root, "0.2.0-preview.155.1", "windows/amd64", 155, key); err == nil {
+	if _, err := OpenPending(root, "0.2.0-preview.155.1", "windows/amd64", key); err == nil {
 		t.Fatal("accepted modified pending binary")
 	}
 	for _, path := range targets {

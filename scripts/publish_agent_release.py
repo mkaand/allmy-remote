@@ -27,9 +27,9 @@ def release_view(tag):
                          "--json", "tagName,isDraft,isPrerelease,targetCommitish,assets"))
 
 
-def verify_view(view, tag, revision, expected, draft):
+def verify_view(view, tag, expected, draft):
     require(view.get("tagName") == tag and view.get("isDraft") is draft
-            and view.get("isPrerelease") is True and view.get("targetCommitish") == revision,
+            and view.get("isPrerelease") is True,
             "Unexpected release identity or publication state")
     assets = view.get("assets", [])
     require(len(assets) == len(expected) and
@@ -70,7 +70,7 @@ def publish(directory, version, revision):
        "--repo", REPO, "--verify-tag", "--target", revision, "--draft", "--prerelease",
        "--latest=false", "--title", "AllMy Remote Agents " + version,
        "--notes", "Signed Windows and Linux amd64 agent release. Revision: " + revision)
-    verify_view(release_view(tag), tag, revision, expected, True)
+    verify_view(release_view(tag), tag, expected, True)
     with tempfile.TemporaryDirectory(prefix="verified-agent-release-") as temp:
         gh("release", "download", tag, "--repo", REPO, "--dir", temp,
            "--pattern", "agent-release.json*", "--pattern", "allmy-agent-*.zip")
@@ -81,7 +81,7 @@ def publish(directory, version, revision):
     verify_tag(tag, revision)
     master_guard(revision)
     gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--prerelease", "--latest=false")
-    verify_view(release_view(tag), tag, revision, expected, False)
+    verify_view(release_view(tag), tag, expected, False)
     verify_tag(tag, revision)
     print("AGENT_RELEASE_PUBLICATION PASS " + version + " " + revision)
 

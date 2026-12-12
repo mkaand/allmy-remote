@@ -185,3 +185,16 @@ func installLinuxUpdate(result linuxUpdateResult) error {
 	}
 	return nil
 }
+
+// The UI owns the returned cancellation function and drains the single result
+// before destroying GTK. A completed worker does not cancel its own context:
+// the UI must distinguish a normal result from an explicitly cancelled check.
+func startLinuxUpdateCheck(parent context.Context, enabled bool, origin string, wake func()) (context.Context, context.CancelFunc, chan linuxUpdateResult) {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan linuxUpdateResult, 1)
+	go func() {
+		done <- checkLinuxUpdate(ctx, enabled, origin)
+		wake()
+	}()
+	return ctx, cancel, done
+}

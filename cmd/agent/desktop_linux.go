@@ -296,18 +296,11 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						break
 					}
 					initialRecovery = false
-					updateCtx, updateCancel = context.WithCancel(ctx)
-					done := make(chan linuxUpdateResult, 1)
-					updateDone = done
 					origin := ""
 					if state.Valid() {
 						origin = state.Origin
 					}
-					work, enabled := updateCtx, autoUpdateEnabled && loadLinuxAutoUpdate()
-					go func() {
-						done <- checkLinuxUpdate(work, enabled, origin)
-						C.desktop_wake()
-					}()
+					updateCtx, updateCancel, updateDone = startLinuxUpdateCheck(ctx, autoUpdateEnabled && loadLinuxAutoUpdate(), origin, func() { C.desktop_wake() })
 				case "exit":
 					quit()
 				case "retry-keyring":

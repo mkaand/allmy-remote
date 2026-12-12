@@ -23,12 +23,12 @@ class AgentPublication(unittest.TestCase):
         view = {"tagName": TAG, "isDraft": True, "isPrerelease": True,
                 "targetCommitish": REV,
                 "assets": [{"name": k, "size": v} for k, v in assets.items()]}
-        m.verify_view(view, TAG, REV, assets, True)
+        m.verify_view(view, TAG, assets, True)
         with self.assertRaisesRegex(RuntimeError, "identity"):
-            m.verify_view(view, TAG, REV, assets, False)
+            m.verify_view(view, TAG, assets, False)
         view["assets"].pop()
         with self.assertRaisesRegex(RuntimeError, "Incomplete"):
-            m.verify_view(view, TAG, REV, assets, True)
+            m.verify_view(view, TAG, assets, True)
 
     def test_tag_must_match_revision(self):
         value = {"ref": "refs/tags/" + TAG, "object": {"type": "commit", "sha": REV}}

@@ -39,10 +39,10 @@ const (
 	idLight   = 109
 	idAuto    = 110
 	idDark    = 111
-	idPreview = 112
 )
 
 const idStopView = 113
+const idAutoUpdate = 114
 
 type windowClass struct {
 	Size, Style                        uint32
@@ -100,13 +100,19 @@ type nativeUI struct {
 	mu                         sync.Mutex
 	event                      uiEvent
 	appearance                 appearanceUI
-	previewButton              uintptr
 	preview                    *localPreview
 	remoteOffer                *remoteUIOffer
 	remotePrompt               bool
 	remoteIcon                 uintptr
 	displayEpoch               atomic.Uint64
 	displayState               atomic.Uint32
+
+	autoUpdateButton   uintptr
+	autoUpdateEnabled  bool
+	updateCheckContext context.Context
+	updateCheckCancel  context.CancelFunc
+	updateCheckDone    chan windowsUpdateResult
+	updateImmediate    bool
 }
 
 var currentUI *nativeUI
@@ -181,18 +187,18 @@ func (u *nativeUI) build() error {
 	u.pair = u.control("BUTTON", "Pair device", button, 36, 320, 424, 42, idPair)
 	u.connect = u.control("BUTTON", "Connect", button, 36, 264, 424, 42, idConnect)
 	u.stop = u.control("BUTTON", "Disconnect", button, 36, 264, 424, 42, idStop)
-	u.previewButton = u.control("BUTTON", "Diagnostics", button, 22, 370, 452, 36, idPreview)
 	p.preferences = u.control("STATIC", "Preferences", 0, 22, 370, 452, 25, 0)
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
-	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 512, 132, 28, 0)
-	p.light = u.control("BUTTON", "Light", button, 156, 507, 100, 36, idLight)
-	p.auto = u.control("BUTTON", "Auto", button, 262, 507, 100, 36, idAuto)
-	p.dark = u.control("BUTTON", "Dark", button, 368, 507, 106, 36, idDark)
-	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 557, 220, 36, idUnpair)
-	u.exit = u.control("BUTTON", "Exit", button, 254, 557, 220, 36, idExit)
-	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 605, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, u.previewButton, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	u.autoUpdateButton = u.control("BUTTON", "Auto Update", button, 22, 503, 452, 48, idAutoUpdate)
+	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 565, 132, 28, 0)
+	p.light = u.control("BUTTON", "Light", button, 156, 560, 100, 36, idLight)
+	p.auto = u.control("BUTTON", "Auto", button, 262, 560, 100, 36, idAuto)
+	p.dark = u.control("BUTTON", "Dark", button, 368, 560, 106, 36, idDark)
+	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 610, 220, 36, idUnpair)
+	u.exit = u.control("BUTTON", "Exit", button, 254, 610, 220, 36, idExit)
+	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 658, 452, 24, 0)
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -276,7 +282,7 @@ func (u *nativeUI) refresh() {
 	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
-	enable(u.previewButton, !u.exiting && u.preview == nil)
+	enable(u.autoUpdateButton, !u.exiting)
 	u.repaint()
 }
 
@@ -373,6 +379,7 @@ func (u *nativeUI) stopWork() {
 
 func (u *nativeUI) quit() {
 	u.exiting = true
+	u.stopWindowsUpdatePolling()
 	u.stopPreview()
 	if u.preview != nil {
 		return
@@ -388,8 +395,6 @@ func (u *nativeUI) command(id int) {
 	switch id {
 	case idOpen:
 		show(u.hwnd, true)
-	case idPreview:
-		u.diagnostics()
 	case idStopView:
 		if u.remoteViewing() {
 			u.stopPreview()
@@ -416,6 +421,18 @@ func (u *nativeUI) command(id int) {
 			return
 		}
 		u.reload()
+	case idAutoUpdate:
+		if u.exiting {
+			return
+		}
+		want := !u.autoUpdateEnabled
+		if err := saveWindowsAutoUpdate(want); err != nil {
+			alert(u.hwnd, "Could not save Auto Update preference.", false)
+		} else {
+			u.autoUpdateEnabled = want
+			u.windowsUpdatePreferenceChanged()
+		}
+		u.refresh()
 	case idTray:
 		if u.tray {
 			u.changePreference(u.appearance.mode, !u.appearance.minimize)
@@ -465,7 +482,6 @@ func (u *nativeUI) menu() {
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
 	appendItem(idStopView, "Stop remote view", !u.remoteViewing())
-	appendItem(idPreview, "Diagnostics", u.preview != nil || u.exiting)
 	appendItem(idExit, "Exit", false)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
@@ -525,6 +541,14 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.menu()
 			}
 			return 0
+		case wmWindowsUpdateResult:
+			u.receiveWindowsUpdateResult()
+			return 0
+		case 0x0113: // WM_TIMER
+			if wparam == windowsUpdateTimer {
+				u.windowsUpdateTick()
+				return 0
+			}
 		case wmRemote:
 			u.dispatchRemoteOffer()
 			return 0
@@ -577,6 +601,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 }
 
 func runGUI(auto bool) error {
+	return runGUIWithRestart(auto, nil)
+}
+
+func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	path, lock, err := localPaths()
@@ -588,6 +616,19 @@ func runGUI(auto bool) error {
 		on, err := startupEnabled()
 		if err != nil || !on {
 			return errors.New("Windows startup is not enabled")
+		}
+	}
+	if root, err := windowsUpdateRoot(path, false); err == nil {
+		if restart == nil {
+			_, minimize := readPreferences()
+			s, _ := load(path)
+			mode := windowsRestartMode{hidden: auto && minimize && s.Valid(), connect: s.Valid()}
+			if started, _ := startWindowsPending(root, mode); started {
+				return nil
+			}
+		} else {
+			// Restart has already waited for the helper to exit.
+			_ = removeWindowsUpdateHelper(root)
 		}
 	}
 	user32.NewProc("SetProcessDPIAware").Call()
@@ -639,13 +680,29 @@ func runGUI(auto bool) error {
 		user32.NewProc("DestroyWindow").Call(hwnd)
 		return err
 	}
+	u.autoUpdateEnabled = loadWindowsAutoUpdate()
 	u.tray = u.notify(0, "Open agent")
 	u.reload()
-	if !auto || !u.tray || !u.appearance.minimize || !u.state.Valid() {
+	hidden := auto && u.tray && u.appearance.minimize && u.state.Valid()
+	connect := u.state.Valid()
+	if restart != nil {
+		hidden = restart.hidden && u.tray
+		connect = restart.connect && u.state.Valid()
+	}
+	if !hidden {
 		show(hwnd, true)
 	}
-	if u.state.Valid() {
+	if connect {
 		u.start()
+	}
+	defer u.shutdownWindowsUpdatePolling()
+	if u.autoUpdateEnabled || u.windowsPendingExists() {
+		delay := windowsUpdateStartupDelay()
+		if restart != nil {
+			// A failed helper restart must not become an immediate retry loop.
+			delay = windowsUpdateRetryDelay()
+		}
+		u.scheduleWindowsUpdate(delay)
 	}
 	var msg winMessage
 	for {
@@ -665,25 +722,5 @@ func runGUI(auto bool) error {
 			user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
 			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
 		}
-	}
-}
-
-func (u *nativeUI) diagnostics() {
-	if u.preview != nil || u.exiting || u.remotePrompt {
-		return
-	}
-	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
-	if menu == 0 {
-		return
-	}
-	defer user32.NewProc("DestroyMenu").Call(menu)
-	user32.NewProc("AppendMenuW").Call(menu, 0, 1, uintptr(unsafe.Pointer(wide("Open Local Preview"))))
-	var p point
-	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
-	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
-	id, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(p.X), uintptr(p.Y), 0, u.hwnd, 0)
-	user32.NewProc("PostMessageW").Call(u.hwnd, 0, 0, 0)
-	if id == 1 {
-		u.openPreview()
 	}
 }

@@ -85,6 +85,9 @@ func readLinuxGrant(ctx context.Context) (string, error) {
 }
 
 func runLinux() error {
+	if len(os.Args) == 3 && os.Args[1] == linuxUpdateService {
+		return runLinuxUpdateService(os.Args[2])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("v" + agentVersion)
 		return nil
@@ -100,8 +103,25 @@ func runLinux() error {
 	if credentialMode == modeMigration && (len(os.Args) != 2 || os.Args[1] != "migrate-credentials") {
 		return errors.New("Credential migration in progress; complete provisioning first.")
 	}
-	if guiBuild == "1" && (len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--autostart") {
-		return runLinuxDesktop(len(os.Args) == 2)
+	if guiBuild == "1" {
+		var restart *linuxRestartMode
+		if len(os.Args) > 1 && os.Args[1] == linuxRestartArg {
+			mode, err := parseLinuxRestartMode(os.Args[2:])
+			if err != nil {
+				return err
+			}
+			restart = &mode
+		}
+		if restart != nil || len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "--autostart" {
+			err := runLinuxDesktop(restart == nil && len(os.Args) == 2, restart)
+			var next *linuxUpdateRestart
+			if errors.As(err, &next) {
+				exe := linuxUpdateTargets()["allmy-remote"]
+				args := append([]string{exe, linuxRestartArg}, next.mode.args()...)
+				return unix.Exec(exe, args, os.Environ())
+			}
+			return err
+		}
 	}
 	if len(os.Args) < 2 {
 		return errors.New("usage: allmy-agent pair --server HTTPS_ORIGIN | run | unpair | migrate-credentials | finalize-credentials | wipe-local --confirm-revoked | --version")

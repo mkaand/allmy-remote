@@ -8,10 +8,11 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT, ACTION_READY_MODE };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT, ACTION_READY_MODE, ACTION_AUTO_UPDATE };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry, *grant_label;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
+static GtkWidget *auto_update;
 static GtkWidget *menu_connect, *menu_disconnect;
 static GtkWidget *menu_remote_stop, *remote_stop_button, *remote_notice, *x11_consent;
 static GtkWidget *ready_mode, *ready_row, *ready_status;
@@ -137,6 +138,10 @@ static void ready_changed(GObject *widget, GParamSpec *spec, gpointer data) {
     (void)widget; (void)spec; (void)data;
     queue_action(ACTION_READY_MODE);
 }
+static void auto_update_changed(GObject *widget, GParamSpec *spec, gpointer data) {
+    (void)widget; (void)spec; (void)data;
+    queue_action(ACTION_AUTO_UPDATE);
+}
 static int desktop_init(const unsigned char *light, size_t light_size,
                         const unsigned char *dark, size_t dark_size, int auto_start, const char *version) {
     if (!gtk_init_check(NULL, NULL)) return 0;
@@ -226,6 +231,16 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_label_set_line_wrap(GTK_LABEL(ready_status), TRUE);
     gtk_widget_set_no_show_all(ready_status, TRUE);
     hide_button = add_button(box, "Minimize to tray", ACTION_HIDE);
+    GtkWidget *update_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_pack_start(GTK_BOX(box), update_row, FALSE, FALSE, 0);
+    GtkWidget *update_label = gtk_label_new("Auto Update");
+    gtk_label_set_xalign(GTK_LABEL(update_label), 0.0);
+    gtk_box_pack_start(GTK_BOX(update_row), update_label, TRUE, TRUE, 0);
+    auto_update = gtk_switch_new();
+    gtk_widget_set_halign(auto_update, GTK_ALIGN_END);
+    gtk_widget_set_tooltip_text(auto_update, "Install new versions automatically");
+    gtk_box_pack_end(GTK_BOX(update_row), auto_update, FALSE, FALSE, 0);
+    g_signal_connect(auto_update, "notify::active", G_CALLBACK(auto_update_changed), NULL);
     add_label(box, "Appearance");
     theme = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(theme), "light", "Light");
@@ -320,6 +335,12 @@ static void desktop_set_startup(int enabled) {
     updating = FALSE;
 }
 static int desktop_startup(void) { return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(startup)); }
+static void desktop_set_auto_update(int enabled) {
+    updating = TRUE;
+    gtk_switch_set_active(GTK_SWITCH(auto_update), enabled);
+    updating = FALSE;
+}
+static int desktop_auto_update(void) { return gtk_switch_get_active(GTK_SWITCH(auto_update)); }
 static void desktop_set_x11_consent(int enabled) {
     updating = TRUE;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(x11_consent), enabled);
@@ -380,6 +401,7 @@ static int desktop_confirm_unpair(void) {
     gtk_widget_destroy(dialog);
     return response == GTK_RESPONSE_OK;
 }
+static int desktop_visible(void) { return gtk_widget_get_visible(window); }
 static int desktop_hide(void) {
     if (!tray_ready()) return 0;
     hide_intent = TRUE;

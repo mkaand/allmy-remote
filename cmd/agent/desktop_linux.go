@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
+	"github.com/mkaand/allmy-remote/internal/agentupdate"
 	"github.com/mkaand/allmy-remote/internal/capture"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
 	"golang.org/x/sys/unix"
@@ -71,7 +72,7 @@ func desktopApplyTheme(mode string) {
 	desktopText(mode, func(raw *C.char) { C.desktop_apply_theme(raw) })
 }
 
-func runLinuxDesktop(auto bool) error {
+func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 	if os.Geteuid() == 0 {
 		return errors.New("run the desktop agent as the logged-in user, not root")
 	}
@@ -82,7 +83,11 @@ func runLinuxDesktop(auto bool) error {
 	defer unix.Close(lock)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if !desktopInit(auto) {
+	hidden := auto
+	if restart != nil {
+		hidden = restart.hidden
+	}
+	if !desktopInit(hidden) {
 		return errors.New("GTK desktop session unavailable")
 	}
 	defer C.desktop_destroy()
@@ -104,15 +109,26 @@ func runLinuxDesktop(auto bool) error {
 	mode := loadLinuxTheme()
 	desktopApplyTheme(mode)
 	startupEnabled, startupErr := linuxStartupEnabled()
-	if !startupEnabled || startupErr != nil {
+	if restart == nil && (!startupEnabled || startupErr != nil) {
 		C.desktop_show()
 	}
 	C.desktop_set_startup(cbool(startupEnabled))
+	autoUpdateEnabled := loadLinuxAutoUpdate()
+	C.desktop_set_auto_update(cbool(autoUpdateEnabled))
 	var state agent.State
 	var ready, busy, running, quitting bool
 	var cancel, cancelKeyring context.CancelFunc
 	var keyringErr error
 	var remote *linuxRemoteOffer
+	var installResult *linuxUpdateResult
+	var restartMode linuxRestartMode
+	var updateTimer *time.Timer
+	var updateCancel context.CancelFunc
+	var updateDone chan linuxUpdateResult
+	var updateCtx context.Context
+	updateImmediate := false
+	pendingRecovery := false
+	initialRecovery := true
 	readyMode := capture.NewReadyMode()
 	readyCtx, stopReady := context.WithCancel(ctx)
 	go readyMode.Run(readyCtx, func(message string) {
@@ -205,7 +221,40 @@ func runLinuxDesktop(auto bool) error {
 			publish(desktopEvent{kind: "stopped", err: err})
 		}()
 	}
+	stopUpdate := func() {
+		if updateTimer != nil {
+			updateTimer.Stop()
+			updateTimer = nil
+		}
+		if updateCancel != nil {
+			updateCancel()
+		}
+	}
+	defer func() {
+		stopUpdate()
+		if updateDone != nil {
+			result := <-updateDone
+			result.discard()
+		}
+	}()
+	scheduleUpdate := func(delay time.Duration) {
+		if updateTimer != nil {
+			updateTimer.Stop()
+			updateTimer = nil
+		}
+		if quitting || (!autoUpdateEnabled && !pendingRecovery && !initialRecovery) {
+			return
+		}
+		updateTimer = time.AfterFunc(delay, func() {
+			select {
+			case events <- desktopEvent{kind: "update-check"}:
+				C.desktop_wake()
+			case <-ctx.Done():
+			}
+		})
+	}
 	quit := func() {
+		stopUpdate()
 		quitting = true
 		readyMode.Enable(false)
 		stopRemote()
@@ -223,11 +272,35 @@ func runLinuxDesktop(auto bool) error {
 		}
 	}
 	load(false)
+	delay := agentupdate.StartupDelay()
+	if restart != nil {
+		delay = agentupdate.CheckInterval
+	}
+	scheduleUpdate(delay)
+	finish := func() error {
+		if installResult == nil {
+			return nil
+		}
+		stopReady()
+		readyMode.Wait()
+		_ = installLinuxUpdate(*installResult)
+		return &linuxUpdateRestart{mode: restartMode}
+	}
 	for {
 		for draining := true; draining; {
 			select {
 			case event := <-events:
 				switch event.kind {
+				case "update-check":
+					if quitting || updateDone != nil || (!autoUpdateEnabled && !pendingRecovery && !initialRecovery) {
+						break
+					}
+					initialRecovery = false
+					origin := ""
+					if state.Valid() {
+						origin = state.Origin
+					}
+					updateCtx, updateCancel, updateDone = startLinuxUpdateCheck(ctx, autoUpdateEnabled && loadLinuxAutoUpdate(), origin, func() { C.desktop_wake() })
 				case "exit":
 					quit()
 				case "retry-keyring":
@@ -259,9 +332,10 @@ func runLinuxDesktop(auto bool) error {
 					} else if event.exists {
 						desktopText(state.Origin, func(raw *C.char) { C.desktop_set_server(raw) })
 						desktopStatus("Paired; disconnected.")
-						if auto && startupEnabled && startupErr == nil && !quitting {
+						if !quitting && ((restart != nil && restart.connect) || (restart == nil && auto && startupEnabled && startupErr == nil)) {
 							connect()
 						}
+						restart = nil
 					} else {
 						desktopStatus("Not paired. Use a one-time enrollment grant.")
 						C.desktop_show()
@@ -353,8 +427,8 @@ func runLinuxDesktop(auto bool) error {
 		if ctx.Err() != nil && !quitting {
 			quit()
 		}
-		if quitting && !busy {
-			return nil
+		if quitting && !busy && remote == nil {
+			return finish()
 		}
 		for action := C.desktop_next_action(); action != 0; action = C.desktop_next_action() {
 			if quitting {
@@ -443,6 +517,20 @@ func runLinuxDesktop(auto bool) error {
 					startupEnabled = enabled
 					startupErr = nil
 				}
+			case C.ACTION_AUTO_UPDATE:
+				enabled := C.desktop_auto_update() != 0
+				if err := saveLinuxAutoUpdate(enabled); err != nil {
+					C.desktop_set_auto_update(cbool(autoUpdateEnabled))
+					desktopStatus("Could not save Auto Update preference.")
+				} else {
+					autoUpdateEnabled = enabled
+					stopUpdate()
+					updateImmediate = enabled
+					if updateDone == nil {
+						updateImmediate = false
+						scheduleUpdate(0)
+					}
+				}
 			case C.ACTION_THEME:
 				next := C.GoString(C.desktop_theme())
 				if err := saveLinuxTheme(next); err != nil {
@@ -491,8 +579,35 @@ func runLinuxDesktop(auto bool) error {
 				quit()
 			}
 		}
-		if quitting && !busy {
-			return nil
+		if quitting && !busy && remote == nil {
+			return finish()
+		}
+		if updateDone != nil {
+			select {
+			case result := <-updateDone:
+				cancelled := updateCtx.Err() != nil
+				updateCancel()
+				updateDone, updateCtx, updateCancel = nil, nil, nil
+				pendingRecovery = result.pending || result.retryRecovery
+				eligible := result.pending || (result.prepared != nil && !cancelled && autoUpdateEnabled && loadLinuxAutoUpdate() && state.Valid() && state.Origin == result.origin)
+				if eligible && !quitting && remote == nil && (!busy || running) {
+					installResult = &result
+					restartMode = linuxRestartMode{hidden: C.desktop_visible() == 0, connect: running}
+					quit()
+				} else {
+					result.discard()
+					delay := agentupdate.CheckInterval
+					if updateImmediate {
+						updateImmediate = false
+						delay = 0
+					}
+					scheduleUpdate(delay)
+				}
+			default:
+			}
+		}
+		if quitting && !busy && remote == nil {
+			return finish()
 		}
 		C.desktop_wait()
 	}
@@ -505,6 +620,14 @@ func linuxDesktopSmoke() error {
 		return errors.New("GTK initialization failed")
 	}
 	defer C.desktop_destroy()
+	C.desktop_set_auto_update(1)
+	if C.desktop_auto_update() != 1 {
+		return errors.New("Auto Update switch did not turn on")
+	}
+	C.desktop_set_auto_update(0)
+	if C.desktop_auto_update() != 0 {
+		return errors.New("Auto Update switch did not turn off")
+	}
 	desktopApplyTheme("light")
 	desktopApplyTheme("dark")
 	desktopApplyTheme("auto")

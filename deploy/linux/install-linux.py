@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root-staged preview installer. No distro settings or shared credential deletion."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ ROOT = Path("/var/lib/allmy-remote-install")
 BINARIES = ("allmy-agent", "allmy-remote", "allmy-credential-broker")
 TEMPLATES = ("provision-broker.sh", "allmy-remote-credential@.service",
              "allmy-remote-credential@.socket", "allmy-remote-credential-legacy.conf")
+UPDATE_UNITS = ("allmy-remote-update@.service", "allmy-remote-update@.socket")
 SHARED = {
     "/usr/local/bin/allmy-agent": "allmy-agent",
     "/usr/local/bin/allmy-remote": "allmy-remote",
@@ -27,12 +29,14 @@ SHARED = {
     "/etc/systemd/system/allmy-remote-credential@.service": TEMPLATES[1],
     "/etc/systemd/system/allmy-remote-credential@.socket": TEMPLATES[2],
     "/usr/share/applications/com.allmy.Remote.desktop": "com.allmy.Remote.desktop",
+    "/etc/systemd/system/allmy-remote-update@.service": UPDATE_UNITS[0],
+    "/etc/systemd/system/allmy-remote-update@.socket": UPDATE_UNITS[1],
 }
 EXTRAS = ("BUILD-INFO", "SHA256SUMS", "install-linux.py", "portal-backport.deb",
           "xdg-desktop-portal-gnome_46.2.orig.tar.xz",
           "xdg-desktop-portal-gnome_46.2-0ubuntu1.debian.tar.xz",
           "upstream.patch", "portal.buildinfo", "build-portal-backport.sh")
-EXPECTED = set(BINARIES + TEMPLATES + EXTRAS + ("com.allmy.Remote.desktop",))
+EXPECTED = set(BINARIES + TEMPLATES + UPDATE_UNITS + EXTRAS + ("com.allmy.Remote.desktop",))
 
 def require(ok, msg):
     if not ok:
@@ -78,6 +82,22 @@ def verify_bundle(path, manifest_hash):
         protected(path / name)
         require(digest(path / name) == sha, "Installer checksum mismatch: " + name)
     return entries
+
+def bundle_version(bundle):
+    lines = (bundle / "BUILD-INFO").read_text(encoding="ascii").splitlines()
+    require(len(lines) == 3 and
+            re.fullmatch(r"version=v0[.]2[.]0-preview[.][1-9][0-9]*[.][1-9][0-9]*", lines[0]) and
+            re.fullmatch(r"revision=[0-9a-f]{40}", lines[1]) and
+            lines[2] == "platform=linux/amd64", "Invalid agent build identity")
+    return lines[0].split("=", 1)[1]
+
+def install_update_units(bundle, uid):
+    for name in UPDATE_UNITS:
+        run("install", "-o", "root", "-g", "root", "-m", "0644",
+            str(bundle / name), "/etc/systemd/system/" + name)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", "allmy-remote-update@" + uid + ".socket")
+    run("systemctl", "is-active", "--quiet", "allmy-remote-update@" + uid + ".socket")
 
 def os_base():
     values = {}
@@ -168,6 +188,7 @@ def portal_install(bundle, base, apply):
 def install(args):
     bundle = Path(args.bundle)
     entries = verify_bundle(bundle, args.manifest_sha256)
+    version = bundle_version(bundle)
     base = os_base()
     require(run("dpkg", "--print-architecture", capture=True).strip() == "amd64", "amd64 required")
     uid = str(args.uid)
@@ -192,7 +213,7 @@ def install(args):
     print("Installing for UID", uid, "Ubuntu base", base, flush=True)
     ROOT.mkdir(mode=0o700, exist_ok=True)
     record = ROOT / "installation.json"
-    record.write_text(json.dumps({"uid": uid, "state": "pending", "files": entries}) + "\n")
+    record.write_text(json.dumps({"uid": uid, "state": "pending", "version": version, "files": entries}) + "\n")
     run("apt-get", "update")
     gtk = "libgtk-3-0" if base == "jammy" else "libgtk-3-0t64"
     apt_install(gtk, "libsecret-1-0", "libayatana-appindicator3-1", "libpipewire-0.3-0",
@@ -204,15 +225,202 @@ def install(args):
     run(*cmd)
     run("install", "-o", "root", "-g", "root", "-m", "0644",
         str(bundle / "com.allmy.Remote.desktop"), "/usr/share/applications/com.allmy.Remote.desktop")
+    install_update_units(bundle, uid)
     for path, name in SHARED.items():
         protected(Path(path))
         require(digest(path) == entries[name], "Installed file mismatch")
-    record.write_text(json.dumps({"uid": uid, "state": "installed", "files": entries}) + "\n")
+    record.write_text(json.dumps({"uid": uid, "state": "installed", "version": version, "files": entries}) + "\n")
     print("INSTALL PASS. Launch AllMy Remote as the desktop user; pair and opt in locally.")
 
-def uninstall(args):
+def version_tuple(version):
+    match = re.fullmatch(r"v0[.]2[.]0-preview[.]([1-9][0-9]*)[.]([1-9][0-9]*)", version)
+    require(match is not None, "Invalid preview version")
+    values = tuple(map(int, match.groups()))
+    require(all(n < 2**64 for n in values), "Preview version overflow")
+    return values
+
+
+def atomic_record(path, data):
+    protected(path)
+    fd, temp = tempfile.mkstemp(prefix=".installation-bootstrap-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(json.dumps(data, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+        sync_dir(path.parent)
+    finally:
+        if os.path.lexists(temp):
+            os.unlink(temp)
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def bootstrap_target_state(path, previous, new):
+    if not os.path.lexists(path):
+        require(previous is None, "Existing installed binary missing: " + str(path))
+        return False
+    protected(path)
+    actual = digest(path)
+    require(actual == new or (previous is not None and actual == previous),
+            "Unknown installed content: " + str(path))
+    return actual == new
+
+
+def desktop_agent_lock(uid):
+    # Open the already-existing per-user lock without following links or
+    # writing as root into a user-controlled directory.
+    runtime = Path("/run/user") / uid
+    root_dir(runtime.parent)
+    fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        require(st.st_uid == int(uid) and not st.st_mode & 0o077,
+                "Unsafe user runtime directory")
+        lock = os.open("allmy-remote.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       dir_fd=fd)
+        try:
+            st = os.fstat(lock)
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == int(uid)
+                    and not st.st_mode & 0o077 and st.st_nlink == 1,
+                    "Unsafe desktop agent lock")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except Exception:
+            os.close(lock)
+            raise
+    finally:
+        os.close(fd)
+
+
+def copy_bootstrap_file(source, destination, expected, mode):
+    root_dir(destination.parent)
+    # The exact reserved temporary sibling can be replaced on recovery.
+    # Never copy or retain the previous executable.
+    temp = destination.with_name(destination.name + ".allmy-bootstrap-new")
+    if os.path.lexists(temp):
+        protected(temp)
+        temp.unlink()
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, "wb") as out, source.open("rb") as inp:
+            shutil.copyfileobj(inp, out, 1024 * 1024)
+            out.flush()
+            os.fchmod(out.fileno(), mode)
+            os.fsync(out.fileno())
+        require(digest(temp) == expected, "Bootstrap binary staging mismatch")
+        os.replace(temp, destination)
+        sync_dir(destination.parent)
+    finally:
+        if os.path.lexists(temp):
+            temp.unlink()
+
+
+def bootstrap(args):
+    """One-time administrator-authorized migration of a legacy installer record."""
     uid = str(args.uid)
+    require(1000 <= args.uid < 2**32 and args.uid != 65534, "Explicit desktop UID required")
+    bundle = Path(args.bundle)
+    entries = verify_bundle(bundle, args.manifest_sha256)
+    version = bundle_version(bundle)
     root_dir(ROOT)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = desktop_agent_lock(uid)
+        try:
+            bootstrap_locked(bundle, entries, version, uid, args.manifest_sha256)
+        finally:
+            os.close(lock)
+    finally:
+        os.close(fd)
+
+
+def bootstrap_locked(bundle, entries, version, uid, manifest_sha):
+    record = ROOT / "installation.json"
+    protected(record)
+    data = json.loads(record.read_text(encoding="ascii"))
+    require(data.get("uid") == uid and isinstance(data.get("files"), dict),
+            "Installer ownership mismatch")
+    require(not os.path.lexists(ROOT / "agent-update"),
+            "Updater already initialized; use normal update recovery")
+    account = run("getent", "passwd", uid, capture=True).strip().split(":")
+    require(len(account) == 7 and account[2] == uid and account[0], "Desktop account not found")
+    replacements = {name: Path(dest) for dest, name in SHARED.items()
+                    if name in BINARIES + UPDATE_UNITS}
+    if data.get("state") == "installed":
+        require("version" not in data, "Installer already supports automatic updates")
+        for dest, name in SHARED.items():
+            if name in UPDATE_UNITS:
+                require(not os.path.lexists(dest), "Unexpected existing update unit")
+            else:
+                protected(Path(dest))
+                require(digest(dest) == data["files"].get(name), "Legacy installed file mismatch: " + dest)
+        old = run("runuser", "-u", account[0], "--", "/usr/local/bin/allmy-agent", "--version",
+                  capture=True).strip()
+        require(version_tuple(version) > version_tuple(old), "Bootstrap must upgrade the installed version")
+        previous = {name: data["files"].get(name) for name in replacements}
+        next_files = dict(data["files"])
+        for name in replacements:
+            next_files[name] = entries[name]
+        data = {"uid": uid, "state": "bootstrap-pending", "version": version,
+                "files": next_files, "previous": previous, "bundle_manifest": manifest_sha}
+        atomic_record(record, data)
+    else:
+        require(data.get("state") == "bootstrap-pending" and data.get("version") == version
+                and data.get("bundle_manifest") == manifest_sha
+                and set(data.get("previous", {})) == set(replacements),
+                "Unrecognized pending bootstrap; use the same verified bundle")
+        require(all(data["files"].get(n) == entries[n] for n in replacements),
+                "Pending bootstrap release differs")
+    # Validate every destination before making any further replacement.
+    completed = {}
+    for name, path in replacements.items():
+        root_dir(path.parent)
+        completed[name] = bootstrap_target_state(path, data["previous"][name], entries[name])
+    for dest, name in SHARED.items():
+        if name not in replacements:
+            protected(Path(dest))
+            require(digest(dest) == data["files"].get(name), "Unrelated installed file differs: " + dest)
+    for name in ("allmy-agent", "allmy-credential-broker", "allmy-remote", *UPDATE_UNITS):
+        if not completed[name]:
+            copy_bootstrap_file(bundle / name, replacements[name], entries[name],
+                                0o755 if name in BINARIES else 0o644)
+    for name, path in replacements.items():
+        protected(path)
+        require(digest(path) == entries[name], "Bootstrap installation mismatch")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "try-restart", "allmy-remote-credential@" + uid + ".service")
+    run("systemctl", "is-active", "--quiet", "allmy-remote-credential@" + uid + ".socket")
+    run("systemctl", "enable", "--now", "allmy-remote-update@" + uid + ".socket")
+    run("systemctl", "is-active", "--quiet", "allmy-remote-update@" + uid + ".socket")
+    final = {"uid": uid, "state": "installed", "version": version, "files": data["files"]}
+    atomic_record(record, final)
+    print("BOOTSTRAP PASS. Existing enrollment and portal retained. Launch AllMy Remote as the desktop user.")
+
+
+def uninstall(args):
+    root_dir(ROOT)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        uninstall_locked(args)
+    finally:
+        os.close(fd)
+
+def uninstall_locked(args):
+    uid = str(args.uid)
+    update_root = ROOT / "agent-update"
+    if os.path.lexists(update_root):
+        root_dir(update_root)
+        require(not any(update_root.iterdir()), "Pending updater state: reconcile before uninstall")
     record = ROOT / "installation.json"
     protected(record)
     data = json.loads(record.read_text())
@@ -244,6 +452,10 @@ def uninstall(args):
         root_dir(dropin)
         require({p.name for p in dropin.iterdir()} == {"10-key.conf"}, "Unknown broker override")
         protected(dropin / "10-key.conf")
+    run("systemctl", "disable", "--now", "allmy-remote-update@" + uid + ".socket")
+    run("systemctl", "stop", "allmy-remote-update@" + uid + ".service")
+    if update_root.exists():
+        update_root.rmdir()
     socket = "allmy-remote-credential@" + uid + ".socket"
     service = "allmy-remote-credential@" + uid + ".service"
     run("systemctl", "disable", "--now", socket)
@@ -291,13 +503,17 @@ def main():
     i.add_argument("--manifest-sha256", required=True)
     i.add_argument("--portal-backport", action="store_true")
     i.add_argument("--allow-legacy-key", action="store_true")
+    b = sub.add_parser("bootstrap-update")
+    b.add_argument("--uid", type=int, required=True)
+    b.add_argument("--bundle", required=True)
+    b.add_argument("--manifest-sha256", required=True)
     u = sub.add_parser("uninstall")
     u.add_argument("--uid", type=int, required=True)
     u.add_argument("--confirm-local-wipe", action="store_true")
     sub.add_parser("rollback-portal")
     args = p.parse_args()
     require(os.geteuid() == 0, "One-time administrator authorization required")
-    {"install": install, "uninstall": uninstall, "rollback-portal": rollback}[args.action](args)
+    {"install": install, "bootstrap-update": bootstrap, "uninstall": uninstall, "rollback-portal": rollback}[args.action](args)
 
 if __name__ == "__main__":
     try:

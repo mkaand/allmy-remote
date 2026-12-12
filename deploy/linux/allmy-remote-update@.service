@@ -1,0 +1,34 @@
+# Socket-activated privileged installer; no desktop or network access.
+[Unit]
+Description=AllMy Remote signed agent installer for UID %i
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/local/bin/allmy-agent --update-service %i
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/usr/local/bin /usr/local/libexec /var/lib/allmy-remote-install
+LimitCORE=0
+MemoryMax=128M
+TasksMax=32
+RuntimeMaxSec=4min
+TimeoutStopSec=10s
+StandardOutput=null
+StandardError=null

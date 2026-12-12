@@ -209,6 +209,21 @@ var guiBuild = "0"
 
 func main() {
 	if guiBuild == "1" {
+		if len(os.Args) > 1 {
+			switch os.Args[1] {
+			case windowsHelperArg:
+				if err := runWindowsUpdateHelper(os.Args[2:]); err != nil {
+					os.Exit(1)
+				}
+				return
+			case windowsRestartArg:
+				mode, err := waitWindowsUpdateRestart(os.Args[2:])
+				if err != nil || runGUIWithRestart(false, &mode) != nil {
+					os.Exit(1)
+				}
+				return
+			}
+		}
 		if len(os.Args) > 2 || (len(os.Args) == 2 && os.Args[1] != "--autostart") {
 			alert(0, "Use the separate console agent for command-line operations.", false)
 			return

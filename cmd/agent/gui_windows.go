@@ -572,8 +572,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		default:
 			if msg == u.taskbar && msg != 0 {
-				u.autoUpdateEnabled = loadWindowsAutoUpdate()
-	u.tray = u.notify(0, "Open agent")
+				u.tray = u.notify(0, "Open agent")
 				if !u.tray {
 					u.stopPreview()
 					show(hwnd, true)
@@ -650,6 +649,7 @@ func runGUI(auto bool) error {
 		user32.NewProc("DestroyWindow").Call(hwnd)
 		return err
 	}
+	u.autoUpdateEnabled = loadWindowsAutoUpdate()
 	u.tray = u.notify(0, "Open agent")
 	u.reload()
 	if !auto || !u.tray || !u.appearance.minimize || !u.state.Valid() {

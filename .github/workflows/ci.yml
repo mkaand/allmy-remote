@@ -305,7 +305,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           bash deploy/linux/build-portal-backport.sh "$bundle"
           cp deploy/credentials/provision-broker.sh deploy/credentials/allmy-remote-credential@.service deploy/credentials/allmy-remote-credential@.socket deploy/credentials/allmy-remote-credential-legacy.conf "$bundle/"
-          cp deploy/linux/install-linux.py deploy/linux/build-portal-backport.sh deploy/linux/com.allmy.Remote.desktop "$bundle/"
+          cp deploy/linux/install-linux.py deploy/linux/build-portal-backport.sh deploy/linux/com.allmy.Remote.desktop deploy/linux/allmy-remote-update@.service deploy/linux/allmy-remote-update@.socket "$bundle/"
           cd "$bundle"
           sha256sum -- * > INSTALL-SHA256SUMS
           sha256sum --strict -c INSTALL-SHA256SUMS

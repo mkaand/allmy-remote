@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root-staged preview installer. No distro settings or shared credential deletion."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ ROOT = Path("/var/lib/allmy-remote-install")
 BINARIES = ("allmy-agent", "allmy-remote", "allmy-credential-broker")
 TEMPLATES = ("provision-broker.sh", "allmy-remote-credential@.service",
              "allmy-remote-credential@.socket", "allmy-remote-credential-legacy.conf")
+UPDATE_UNITS = ("allmy-remote-update@.service", "allmy-remote-update@.socket")
 SHARED = {
     "/usr/local/bin/allmy-agent": "allmy-agent",
     "/usr/local/bin/allmy-remote": "allmy-remote",
@@ -27,12 +29,14 @@ SHARED = {
     "/etc/systemd/system/allmy-remote-credential@.service": TEMPLATES[1],
     "/etc/systemd/system/allmy-remote-credential@.socket": TEMPLATES[2],
     "/usr/share/applications/com.allmy.Remote.desktop": "com.allmy.Remote.desktop",
+    "/etc/systemd/system/allmy-remote-update@.service": UPDATE_UNITS[0],
+    "/etc/systemd/system/allmy-remote-update@.socket": UPDATE_UNITS[1],
 }
 EXTRAS = ("BUILD-INFO", "SHA256SUMS", "install-linux.py", "portal-backport.deb",
           "xdg-desktop-portal-gnome_46.2.orig.tar.xz",
           "xdg-desktop-portal-gnome_46.2-0ubuntu1.debian.tar.xz",
           "upstream.patch", "portal.buildinfo", "build-portal-backport.sh")
-EXPECTED = set(BINARIES + TEMPLATES + EXTRAS + ("com.allmy.Remote.desktop",))
+EXPECTED = set(BINARIES + TEMPLATES + UPDATE_UNITS + EXTRAS + ("com.allmy.Remote.desktop",))
 
 def require(ok, msg):
     if not ok:
@@ -78,6 +82,22 @@ def verify_bundle(path, manifest_hash):
         protected(path / name)
         require(digest(path / name) == sha, "Installer checksum mismatch: " + name)
     return entries
+
+def bundle_version(bundle):
+    lines = (bundle / "BUILD-INFO").read_text(encoding="ascii").splitlines()
+    require(len(lines) == 3 and
+            re.fullmatch(r"version=v0[.]2[.]0-preview[.][1-9][0-9]*[.][1-9][0-9]*", lines[0]) and
+            re.fullmatch(r"revision=[0-9a-f]{40}", lines[1]) and
+            lines[2] == "platform=linux/amd64", "Invalid agent build identity")
+    return lines[0].split("=", 1)[1]
+
+def install_update_units(bundle, uid):
+    for name in UPDATE_UNITS:
+        run("install", "-o", "root", "-g", "root", "-m", "0644",
+            str(bundle / name), "/etc/systemd/system/" + name)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", "allmy-remote-update@" + uid + ".socket")
+    run("systemctl", "is-active", "--quiet", "allmy-remote-update@" + uid + ".socket")
 
 def os_base():
     values = {}
@@ -168,6 +188,7 @@ def portal_install(bundle, base, apply):
 def install(args):
     bundle = Path(args.bundle)
     entries = verify_bundle(bundle, args.manifest_sha256)
+    version = bundle_version(bundle)
     base = os_base()
     require(run("dpkg", "--print-architecture", capture=True).strip() == "amd64", "amd64 required")
     uid = str(args.uid)
@@ -192,7 +213,7 @@ def install(args):
     print("Installing for UID", uid, "Ubuntu base", base, flush=True)
     ROOT.mkdir(mode=0o700, exist_ok=True)
     record = ROOT / "installation.json"
-    record.write_text(json.dumps({"uid": uid, "state": "pending", "files": entries}) + "\n")
+    record.write_text(json.dumps({"uid": uid, "state": "pending", "version": version, "files": entries}) + "\n")
     run("apt-get", "update")
     gtk = "libgtk-3-0" if base == "jammy" else "libgtk-3-0t64"
     apt_install(gtk, "libsecret-1-0", "libayatana-appindicator3-1", "libpipewire-0.3-0",
@@ -204,15 +225,28 @@ def install(args):
     run(*cmd)
     run("install", "-o", "root", "-g", "root", "-m", "0644",
         str(bundle / "com.allmy.Remote.desktop"), "/usr/share/applications/com.allmy.Remote.desktop")
+    install_update_units(bundle, uid)
     for path, name in SHARED.items():
         protected(Path(path))
         require(digest(path) == entries[name], "Installed file mismatch")
-    record.write_text(json.dumps({"uid": uid, "state": "installed", "files": entries}) + "\n")
+    record.write_text(json.dumps({"uid": uid, "state": "installed", "version": version, "files": entries}) + "\n")
     print("INSTALL PASS. Launch AllMy Remote as the desktop user; pair and opt in locally.")
 
 def uninstall(args):
-    uid = str(args.uid)
     root_dir(ROOT)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        uninstall_locked(args)
+    finally:
+        os.close(fd)
+
+def uninstall_locked(args):
+    uid = str(args.uid)
+    update_root = ROOT / "agent-update"
+    if os.path.lexists(update_root):
+        root_dir(update_root)
+        require(not any(update_root.iterdir()), "Pending updater state: reconcile before uninstall")
     record = ROOT / "installation.json"
     protected(record)
     data = json.loads(record.read_text())
@@ -244,6 +278,10 @@ def uninstall(args):
         root_dir(dropin)
         require({p.name for p in dropin.iterdir()} == {"10-key.conf"}, "Unknown broker override")
         protected(dropin / "10-key.conf")
+    run("systemctl", "disable", "--now", "allmy-remote-update@" + uid + ".socket")
+    run("systemctl", "stop", "allmy-remote-update@" + uid + ".service")
+    if update_root.exists():
+        update_root.rmdir()
     socket = "allmy-remote-credential@" + uid + ".socket"
     service = "allmy-remote-credential@" + uid + ".service"
     run("systemctl", "disable", "--now", socket)

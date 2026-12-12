@@ -35,6 +35,23 @@ class InstallerPolicy(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "no rollback"):
                 m.portal_install(Path("/unused"), "noble", True)
 
+    def test_update_build_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            info = root / "BUILD-INFO"
+            info.write_text("version=v0.2.0-preview.169.1\nrevision=" + "a" * 40 +
+                            "\nplatform=linux/amd64\n")
+            self.assertEqual(m.bundle_version(root), "v0.2.0-preview.169.1")
+            info.write_text("version=development\nrevision=" + "a" * 40 +
+                            "\nplatform=linux/amd64\n")
+            with self.assertRaisesRegex(RuntimeError, "build identity"):
+                m.bundle_version(root)
+
+    def test_update_units_are_manifest_owned(self):
+        for name in m.UPDATE_UNITS:
+            self.assertIn(name, m.EXPECTED)
+            self.assertEqual(m.SHARED["/etc/systemd/system/" + name], name)
+
     def test_checksum_manifest_rejects_tampering_and_extra_file(self):
         # Exercise parser with synthetic files; root ownership checked by
         # separate production boundary. No privileged actions are invoked.

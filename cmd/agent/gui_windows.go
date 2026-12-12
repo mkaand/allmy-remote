@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
@@ -108,12 +107,12 @@ type nativeUI struct {
 	displayEpoch               atomic.Uint64
 	displayState               atomic.Uint32
 
-	autoUpdateButton    uintptr
-	autoUpdateEnabled   bool
-	updateCheckContext  context.Context
-	updateCheckCancel   context.CancelFunc
-	updateCheckDone     chan windowsUpdateResult
-	updateImmediate     bool
+	autoUpdateButton   uintptr
+	autoUpdateEnabled  bool
+	updateCheckContext context.Context
+	updateCheckCancel  context.CancelFunc
+	updateCheckDone    chan windowsUpdateResult
+	updateImmediate    bool
 }
 
 var currentUI *nativeUI
@@ -701,7 +700,7 @@ func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 		delay := windowsUpdateStartupDelay()
 		if restart != nil {
 			// A failed helper restart must not become an immediate retry loop.
-			delay = 10 * time.Minute
+			delay = windowsUpdateRetryDelay()
 		}
 		u.scheduleWindowsUpdate(delay)
 	}

@@ -24,6 +24,10 @@ func windowsUpdateStartupDelay() time.Duration {
 	return agentupdate.StartupDelay()
 }
 
+func windowsUpdateRetryDelay() time.Duration {
+	return agentupdate.CheckInterval
+}
+
 func (u *nativeUI) windowsPendingExists() bool {
 	root, err := windowsUpdateRoot(u.path, false)
 	if err != nil {

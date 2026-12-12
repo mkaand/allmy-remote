@@ -268,8 +268,12 @@ func sessionInteractive(ctx context.Context, s State, base *http.Client, online 
 						}
 					}()
 				default:
-					// The server must not issue a second concurrent offer.
-					return errors.New("overlapping media offer")
+					// Older media-only callers retain their existing behavior.
+					// An interactive worker may still be draining a terminal.
+					if handleTerminal == nil {
+						return errors.New("overlapping media offer")
+					}
+					ViewRequest{state: s, offer: *offer, client: base}.stop(controlCtx)
 				}
 			}
 			if offer := ack.TerminalOffer; offer != nil {

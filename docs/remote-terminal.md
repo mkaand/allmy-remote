@@ -172,3 +172,9 @@ permission withdrawal, backpressure or transport failure cancels and closes the
 PTY before joining workers. Output/exit is encrypted; no command or payload
 logging is added. No current GUI or CLI advertises terminal yet. Native UI,
 preference handling, update deferral and production activation are still gated.
+
+Shared endpoint tests exercise encrypted Ready, input, resize, output and exit,
+wrong-secret rejection before shell start, and permission withdrawal during
+blocked terminal input using a synthetic process. They do not replace native
+process or integrated TLS acceptance. Close is invoked exactly once by the
+endpoint; the adapter must make all blocked I/O interruptible.

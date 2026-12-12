@@ -88,7 +88,12 @@ func runTerminal(parent context.Context, conn *websocket.Conn, session string, s
 	if err != nil || shell == nil {
 		return errors.New("terminal start failed")
 	}
-	defer shell.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = shell.Close()
+		}
+	}()
 	if ctx.Err() != nil || !allowed() {
 		return errors.New("terminal permission denied")
 	}
@@ -225,6 +230,7 @@ func runTerminal(parent context.Context, conn *websocket.Conn, session string, s
 	cancel()
 	// Close the native process before joining workers, to unblock PTY I/O.
 	closeErr := shell.Close()
+	closed = true
 	workers.Wait()
 	for {
 		select {

@@ -98,7 +98,7 @@ func (r TerminalRequest) Run(ctx context.Context, allowed func() bool, start Ter
 	conn, _, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(r.state.Origin, "https")+"/api/v1/terminal/agent", &websocket.DialOptions{
 		HTTPClient: client(r.client),
 		HTTPHeader: http.Header{
-			"Authorization":           {"Bearer " + r.state.Credential},
+			"Authorization":            {"Bearer " + r.state.Credential},
 			"X-AllMy-Terminal-Session": {grant.Session},
 			"X-AllMy-Terminal-Ticket":  {grant.Ticket},
 		},

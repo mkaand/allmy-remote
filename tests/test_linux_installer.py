@@ -52,6 +52,30 @@ class InstallerPolicy(unittest.TestCase):
             self.assertIn(name, m.EXPECTED)
             self.assertEqual(m.SHARED["/etc/systemd/system/" + name], name)
 
+    def test_bootstrap_version_ordering(self):
+        self.assertGreater(m.version_tuple("v0.2.0-preview.172.1"), m.version_tuple("v0.2.0-preview.155.1"))
+        self.assertGreater(m.version_tuple("v0.2.0-preview.172.10"), m.version_tuple("v0.2.0-preview.172.2"))
+        with self.assertRaisesRegex(RuntimeError, "Invalid preview"):
+            m.version_tuple("development")
+
+    def test_bootstrap_accepts_only_recorded_old_or_new(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, "protected"):
+            path = Path(tmp) / "binary"
+            path.write_bytes(b"old")
+            previous = m.digest(path)
+            path.write_bytes(b"new")
+            current = m.digest(path)
+            self.assertTrue(m.bootstrap_target_state(path, previous, current))
+            path.write_bytes(b"old")
+            self.assertFalse(m.bootstrap_target_state(path, previous, current))
+            path.write_bytes(b"unknown")
+            with self.assertRaisesRegex(RuntimeError, "Unknown installed"):
+                m.bootstrap_target_state(path, previous, current)
+            path.unlink()
+            self.assertFalse(m.bootstrap_target_state(path, None, current))
+            with self.assertRaisesRegex(RuntimeError, "missing"):
+                m.bootstrap_target_state(path, previous, current)
+
     def test_checksum_manifest_rejects_tampering_and_extra_file(self):
         # Exercise parser with synthetic files; root ownership checked by
         # separate production boundary. No privileged actions are invoked.

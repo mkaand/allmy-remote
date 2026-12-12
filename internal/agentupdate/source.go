@@ -102,6 +102,9 @@ type Candidate struct {
 	Manifest Manifest
 	Package  Package
 	Platform string
+
+	rawManifest []byte
+	signature   []byte
 }
 
 // Discover returns nil, nil when no newer preview is published. It never
@@ -180,7 +183,7 @@ func (s Source) Discover(ctx context.Context, current, platform string, serverSe
 	if err != nil {
 		return nil, err
 	}
-	return &Candidate{Tag: selected.Tag, Manifest: m, Package: p, Platform: platform}, nil
+	return &Candidate{Tag: selected.Tag, Manifest: m, Package: p, Platform: platform, rawManifest: manifest, signature: sig}, nil
 }
 
 // Download streams into a caller-owned staging writer. A successful return

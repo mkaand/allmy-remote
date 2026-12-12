@@ -190,7 +190,7 @@ export function startTerminalSession(device: string, callbacks: TerminalCallback
       try { enqueue(TERMINAL_KIND.resize, terminalResize(columns, rows)); }
       catch { stop("Invalid terminal dimensions."); }
     },
-    stop: () => stop(),
+    stop: (reason?: string) => stop(reason),
     dispose: () => stop("Terminal closed.", false),
   };
 }

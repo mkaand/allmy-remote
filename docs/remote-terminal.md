@@ -233,3 +233,18 @@ This candidate is not imported into the production Dashboard bundle yet.
 Integrate only after the browser gate passes. OSC title, hyperlink and clipboard
 handlers are blocked by the adapter. Security and compatibility acceptance remain
 required before release.
+
+### Dashboard terminal integration
+
+Dashboard has one exclusive interactive selection (Desktop or Terminal). The
+Terminal button requires an online native platform advertising terminal capability.
+A full-width responsive terminal panel displays the authenticated platform and
+name; the existing Light/Dark/System theme updates the active emulator without
+changing session identity. Stop, component disposal, capability loss and hidden
+page close the browser session and dispose volatile rendering state. The pinned
+emulator and its CSS are bundled locally through the reviewed CSP build plugin;
+only the existing trusted terminal WebSocket boundary may extend connect-src.
+The real dashboard bundle is tested against synthetic encrypted WSS peers in
+Chromium and WebKit, including both platform labels, live theme, typed input,
+resize, exclusivity and cleanup. Actual native end-to-end and production
+activation remain separate acceptance gates.

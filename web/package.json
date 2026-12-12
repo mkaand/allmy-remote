@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/main.tsx --bundle --minify --target=es2022 --outfile=../internal/core/static/app.js --legal-comments=eof",
+    "build": "node build/dashboard.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

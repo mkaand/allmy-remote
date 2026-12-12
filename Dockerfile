@@ -4,6 +4,7 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/tsconfig.json ./
 COPY web/src ./src
+COPY web/build ./build
 RUN npm run typecheck && npm run build
 
 FROM golang:1.26.11-bookworm AS build
@@ -13,6 +14,7 @@ RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web /src/internal/core/static/app.js ./internal/core/static/app.js
+COPY --from=web /src/internal/core/static/terminal.css ./internal/core/static/terminal.css
 ARG RELEASE_VERSION=development
 ARG RELEASE_REVISION=unknown
 ARG RELEASE_SEQUENCE=0

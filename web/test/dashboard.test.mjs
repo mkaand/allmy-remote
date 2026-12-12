@@ -8,7 +8,7 @@ import { createServer as createHTTPS } from "node:https";
 import { request as requestHTTP } from "node:http";
 import { readFile } from "node:fs/promises";
 import { once } from "node:events";
-import { createHash, createHmac, hkdfSync, createCipheriv } from "node:crypto";
+import { createHash, createHmac, hkdfSync, createCipheriv, createDecipheriv } from "node:crypto";
 import { chromium, webkit } from "playwright";
 
 for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]) {
@@ -22,6 +22,24 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
   const password = "test-only-password-long";
   let server, browser, proxy;
   let viewerFixture = false, wireFrame, viewerAcks = 0, viewerStops = 0;
+  let terminalFixture = false, terminalRequests = 0, terminalStops = 0, terminalConnections = 0;
+  let terminalSession = "", terminalInput = "", terminalSizes = [], terminalSockets = new Set();
+  const terminalTicket = Buffer.alloc(32, 29).toString("base64url");
+  const terminalSecret = Buffer.alloc(16, 31), terminalCode = terminalSecret.toString("base64url");
+  const terminalKey = (direction, purpose) => Buffer.from(hkdfSync("sha256", terminalSecret, Buffer.from(terminalSession), "allmy.terminal.v1/" + direction + "/" + purpose, 32));
+  const terminalProof = direction => createHmac("sha256", terminalKey(direction, "ready/hmac-sha256")).update("allmy.terminal.v1/" + direction + "/ready/" + terminalSession).digest();
+  function terminalPacket(kind, seq, data) {
+    const header = Buffer.alloc(16), nonce = Buffer.alloc(12);
+    header.set([84,1,2,kind]); header.writeBigUInt64BE(seq,4); header.writeUInt32BE(data.length,12);
+    nonce.writeBigUInt64BE(seq,4);
+    const cipher = createCipheriv("aes-256-gcm",terminalKey("agent-to-browser","aes-256-gcm"),nonce);
+    cipher.setAAD(header);
+    return Buffer.concat([header,cipher.update(data),cipher.final(),cipher.getAuthTag()]);
+  }
+  function terminalFrame(socket, packet) {
+    assert.ok(packet.length < 126);
+    socket.write(Buffer.concat([Buffer.from([0x82,packet.length]),packet]));
+  }
   let thumbnailBody, thumbnailWrites = 0;
   const thumbnailAt = Date.now();
   const mediaSession = "A".repeat(43), mediaTicket = "B".repeat(43);
@@ -92,6 +110,53 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     // Isolated synthetic browser peer; real application authentication and
     // native sender/Hub transfer are tested separately by Go integration CI.
     proxy.on("upgrade", (req, socket, head) => {
+      if (terminalFixture && req.url === "/api/v1/terminal/viewer") {
+        if (req.headers.origin !== origin || !req.headers.cookie || req.headers["sec-websocket-protocol"] !== "allmy.terminal.v1" ||
+            typeof req.headers["sec-websocket-key"] !== "string") { socket.destroy(); return; }
+        upgraded.add(socket); terminalSockets.add(socket); terminalConnections++;
+        socket.on("close", () => { upgraded.delete(socket); terminalSockets.delete(socket); });
+        socket.on("error", () => socket.destroy());
+        const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+        socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: allmy.terminal.v1\r\n\r\n");
+        let pending = Buffer.alloc(0), attached = false, sequence = 0n;
+        const consume = chunk => {
+          pending = Buffer.concat([pending,chunk]);
+          if (pending.length > 4096) { socket.destroy(); return; }
+          while (pending.length >= 2) {
+            const opcode = pending[0] & 15, size = pending[1] & 127;
+            if (!(pending[0]&128) || !(pending[1]&128) || size>125) { socket.destroy(); return; }
+            if (pending.length < 6+size) return;
+            const mask = pending.subarray(2,6), data = Buffer.from(pending.subarray(6,6+size));
+            pending = pending.subarray(6+size);
+            for (let i=0;i<data.length;i++) data[i]^=mask[i%4];
+            if (opcode===8) { socket.end(Buffer.from([0x88,0])); return; }
+            try {
+              if (!attached && opcode===1) {
+                const value=JSON.parse(data.toString());
+                if (value.session!==terminalSession || value.ticket!==terminalTicket) throw Error();
+                attached=true; continue;
+              }
+              if (!attached || opcode!==2 || data.length<32 || !data.subarray(0,3).equals(Buffer.from([84,1,1])) ||
+                  data.readBigUInt64BE(4)!==sequence+1n || data.readUInt32BE(12)!==data.length-32) throw Error();
+              sequence++;
+              const nonce=Buffer.alloc(12); nonce.writeBigUInt64BE(sequence,4);
+              const decipher=createDecipheriv("aes-256-gcm",terminalKey("browser-to-agent","aes-256-gcm"),nonce);
+              decipher.setAAD(data.subarray(0,16)); decipher.setAuthTag(data.subarray(-16));
+              const plain=Buffer.concat([decipher.update(data.subarray(16,-16)),decipher.final()]);
+              if (sequence===1n) {
+                if (data[3]!==1 || !plain.equals(terminalProof("browser-to-agent"))) throw Error();
+                terminalFrame(socket,terminalPacket(1,1n,terminalProof("agent-to-browser")));
+                terminalFrame(socket,terminalPacket(4,2n,Buffer.from("\x1b[32mALLMY-TERMINAL\x1b[0m\r\n")));
+              } else if (data[3]===2) terminalInput+=plain.toString();
+              else if (data[3]===3 && plain.length===4) terminalSizes.push([plain.readUInt16BE(0),plain.readUInt16BE(2)]);
+              else throw Error();
+            } catch { socket.destroy(); return; }
+          }
+        };
+        socket.on("data",consume);
+        if (head.length) consume(head);
+        return;
+      }
       if (!viewerFixture || req.url !== "/api/v1/media/viewer" ||
           req.headers.origin !== origin || req.headers["sec-websocket-protocol"] !== "allmy.media.v2" ||
           typeof req.headers["sec-websocket-key"] !== "string") { socket.destroy(); return; }
@@ -429,6 +494,80 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await page.unroute("**/api/v1/media/status");
     await page.unroute("**/api/v1/media/stop");
     await page.unroute("**/api/v1/devices");
+    // Real bundled renderer + encrypted browser session through a synthetic
+    // WSS peer; native shell and authoritative server integration are separate.
+    terminalFixture = true;
+    let platform = "windows", terminalAvailable = true;
+    await page.route("**/api/v1/devices", async route => {
+      const response = await route.fetch();
+      const devices = await response.json();
+      await route.fulfill({response,json:devices.map(d=>({...d,platform,status:"online",media_available:true,terminal_available:terminalAvailable}))});
+    });
+    await page.route("**/api/v1/terminal/request", route => {
+      assert.deepEqual(Object.keys(route.request().postDataJSON()),["device"]);
+      terminalRequests++;
+      terminalSession=Buffer.alloc(32,terminalRequests).toString("base64url");
+      return route.fulfill({status:201,json:{session:terminalSession,session_secret:terminalCode}});
+    });
+    await page.route("**/api/v1/terminal/status", route=>route.fulfill({status:200,json:{state:"attaching",ticket:terminalTicket}}));
+    await page.route("**/api/v1/terminal/stop", route=>{terminalStops++;return route.fulfill({status:200,json:{status:"ended"}});});
+    const cspViolations=[];
+    await page.exposeFunction("reportTerminalCSP", directive=>cspViolations.push(directive));
+    await page.addInitScript(()=>document.addEventListener("securitypolicyviolation", event=>window.reportTerminalCSP(event.violatedDirective)));
+    await page.reload();
+    for (const os of ["windows","linux"]) {
+      platform=os;
+      terminalInput=""; terminalSizes=[];
+      await page.setViewportSize({width:834,height:1194});
+      await page.getByRole("button",{name:"Refresh",exact:true}).click();
+      await card.getByText(os==="windows"?"Windows · Agent preview":"Linux · Agent preview",{exact:true}).waitFor();
+      assert.equal(await page.locator(".xterm").count(),0,"no idle terminal");
+      await card.getByRole("button",{name:"Terminal",exact:true}).click();
+      const title=(os==="windows"?"PowerShell":"Linux Terminal (Bash)")+" · Mock acceptance device";
+      await page.getByRole("heading",{name:title,exact:true}).waitFor();
+      await page.getByText("Connected · Encrypted terminal",{exact:true}).waitFor();
+      await page.waitForFunction(()=>document.querySelector(".xterm-rows")?.textContent.includes("ALLMY-TERMINAL"));
+      assert.equal(await card.getByRole("button",{name:"Desktop",exact:true}).isDisabled(),true);
+      assert.equal(await card.getByRole("button",{name:"Terminal",exact:true}).isDisabled(),true);
+      assert.equal(await page.locator(".summary-sessions .value").textContent(),"1");
+      const requests=terminalRequests, connections=terminalConnections;
+      await page.getByRole("button",{name:"Use automatic system theme"}).click();
+      await page.emulateMedia({colorScheme:"light"});
+      await page.waitForFunction(()=>document.querySelector(".terminal-surface")?.dataset.terminalTheme==="light");
+      await page.getByRole("switch",{name:"Switch to dark theme"}).click();
+      await page.waitForFunction(()=>document.querySelector(".terminal-surface")?.dataset.terminalTheme==="dark");
+      assert.equal(terminalRequests,requests,"theme must not start a new session");
+      assert.equal(terminalConnections,connections,"theme must not reconnect");
+      await page.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.type("hello");
+      await page.keyboard.press("Enter");
+      for(let i=0;i<100&&!terminalInput.includes("hello\r");i++) await new Promise(r=>setTimeout(r,20));
+      assert.ok(terminalInput.includes("hello\r"),"encrypted terminal input");
+      await page.setViewportSize({width:390,height:844});
+      await page.getByRole("button",{name:"Expand",exact:true}).click();
+      assert.equal(await page.locator(".terminal-expanded").count(),1);
+      await page.getByRole("button",{name:"Reduce",exact:true}).click();
+      for(let i=0;i<100&&terminalSizes.length<2;i++) await new Promise(r=>setTimeout(r,20));
+      assert.ok(terminalSizes.length>=2,"encrypted resize");
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"terminal mobile overflow");
+      await page.getByRole("button",{name:"Stop terminal",exact:true}).click();
+      await page.locator(".xterm").waitFor({state:"detached"});
+      for(let i=0;i<100&&terminalStops!==requests;i++) await new Promise(r=>setTimeout(r,20));
+      assert.equal(terminalStops,requests,"explicit terminal stop");
+      assert.equal(await page.locator(".summary-sessions .value").textContent(),"0");
+      assert.equal(await page.evaluate(()=>document.adoptedStyleSheets.length),0,"terminal CSS disposed");
+      await page.getByRole("button",{name:"Use automatic system theme"}).click();
+    }
+    terminalAvailable=false;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll(".device button")).some(b=>b.textContent==="Terminal"&&b.disabled));
+    assert.deepEqual(cspViolations,[]);
+    for(const socket of terminalSockets) socket.destroy();
+    await page.unroute("**/api/v1/terminal/request");
+    await page.unroute("**/api/v1/terminal/status");
+    await page.unroute("**/api/v1/terminal/stop");
+    await page.unroute("**/api/v1/devices");
+    terminalFixture=false;
     viewerFixture = false;
     await page.reload();
     await page.setViewportSize({width: 390, height: 844});

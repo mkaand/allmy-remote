@@ -309,3 +309,49 @@ func nativePortalBackendLost(name, oldOwner, newOwner string) bool {
 	defer C.free(unsafe.Pointer(v))
 	return C.am_backend_lost(n, o, v) != 0
 }
+
+// WatchLocalLogin pins the eligible local graphical login using logind only.
+// It never opens the ScreenCast portal, reads pixels or requests permission.
+// Report the initial result once, then return on lock, login loss or context
+// cancellation. The caller owns the terminal permission and session context.
+func WatchLocalLogin(ctx context.Context, initial chan<- bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	p := C.am_portal_new()
+	if p == nil {
+		initial <- false
+		return
+	}
+	defer C.am_portal_free(p)
+	done := make(chan struct{})
+	cancelled := make(chan struct{})
+	go func() {
+		defer close(cancelled)
+		select {
+		case <-ctx.Done():
+			C.am_portal_cancel(p)
+		case <-done:
+		}
+	}()
+	defer func() {
+		close(done)
+		<-cancelled
+	}()
+	ok := ctx.Err() == nil && C.am_open_login(p) != 0
+	initial <- ok
+	if !ok {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if C.am_login_ok(p) == 0 {
+				return
+			}
+		}
+	}
+}

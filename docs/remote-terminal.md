@@ -191,3 +191,14 @@ policy requires the ordinary unlocked active console and a working tray;
 headless/locked operation needs explicit policy review before production.
 No production server startup enables the terminal coordinator yet. Linux GTK
 integration and physical UX acceptance remain pending.
+
+### Native Linux GTK integration (development only)
+
+Linux has a separate enrollment-scoped default-off terminal preference, a
+local enable confirmation, GTK notice and Stop button plus tray Stop. The
+control channel reconnects on preference changes; unpair clears permission.
+The native Bash adapter uses a pinned logind local unlocked graphical login
+monitor (one-second check), independent of ScreenCast, PipeWire and restore
+tokens. The indicator and update deferral remain until PTY cleanup. The
+initial locked-session restriction, physical GTK/tray behavior and real
+end-to-end lifecycle require acceptance before production enablement.

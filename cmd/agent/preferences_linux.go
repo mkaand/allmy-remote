@@ -256,3 +256,46 @@ func setLinuxReadyMode(state agent.State, enabled bool) error {
 	}
 	return writeLinuxConfig(path, []byte(readyModeValue(state)))
 }
+
+func linuxTerminalPath() (string, error) {
+	dir, err := linuxConfigRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "allmy-remote", "terminal-consent"), nil
+}
+
+func linuxTerminalValue(state agent.State) string {
+	sum := sha256.Sum256([]byte(state.Origin + "\n" + state.ID))
+	return fmt.Sprintf("terminal-v1:%x\n", sum)
+}
+
+func linuxTerminalEnabled(state agent.State) bool {
+	path, err := linuxTerminalPath()
+	if err != nil || !state.Valid() {
+		return false
+	}
+	data, err := readOwnedFile(path, 128)
+	return err == nil && string(data) == linuxTerminalValue(state)
+}
+
+func setLinuxTerminal(state agent.State, enabled bool) error {
+	path, err := linuxTerminalPath()
+	if err != nil {
+		return err
+	}
+	if _, err := readOwnedFile(path, 128); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !enabled {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !state.Valid() {
+		return errors.New("valid enrollment required")
+	}
+	return writeLinuxConfig(path, []byte(linuxTerminalValue(state)))
+}

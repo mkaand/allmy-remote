@@ -77,6 +77,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p test_publication.py -v
           python3 -m unittest discover -s tests -p test_agent_set.py -v
+          python3 -m unittest discover -s tests -p test_agent_release.py -v
       - name: Updater state machine and Compose contract
         run: |
           python3 -m unittest discover -s tests -p test_updater.py -v

@@ -102,3 +102,17 @@ credentials are not a security containment guarantee; production lifecycle
 acceptance must address and explicitly document that limitation. No remote
 route or GUI calls the adapter yet. Windows ConPTY and integration remain
 pending.
+
+### Windows adapter initial implementation
+
+ConPTY uses fixed Windows PowerShell from the OS system directory, no profile,
+ordinary-user interactive session and no elevation. Create the shell suspended,
+assign to a kill-on-close Job Object before resuming, and use separate pipe
+read/write paths. Output is bounded to 16 chunks of 4096 bytes with a five-second
+backpressure deadline. Cancellation drains/discards only shutdown output to
+avoid older ConPTY close deadlocks. Normal exit drains output and reports the
+shell status. The local test-only native adapter entry can exercise fixed benign
+commands on an elevated CI runner; the exported production entry checks token
+elevation and session ID. Native cleanup, blocked pipe cancellation, Ctrl+C,
+child cleanup and interactive user behavior require CI and physical acceptance.
+No network listener, Dashboard activation or production call site is added.

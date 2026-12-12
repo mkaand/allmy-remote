@@ -116,3 +116,10 @@ commands on an elevated CI runner; the exported production entry checks token
 elevation and session ID. Native cleanup, blocked pipe cancellation, Ctrl+C,
 child cleanup and interactive user behavior require CI and physical acceptance.
 No network listener, Dashboard activation or production call site is added.
+
+The Windows child startup explicitly sets STARTF_USESTDHANDLES with zero
+standard handles and disabled handle inheritance. This prevents redirected
+parent stdio from being duplicated into the ConPTY child (Microsoft Terminal
+issue #11276 / discussion #15814). CI #181 showed a PowerShell prompt in the
+runner log rather than the expected terminal output. The existing interactive
+output assertion remains mandatory; no test is skipped to mask this failure.

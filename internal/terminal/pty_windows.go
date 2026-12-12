@@ -167,6 +167,10 @@ func startWindowsPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, er
 	}
 	var startup windows.StartupInfoEx
 	startup.StartupInfo.Cb = uint32(unsafe.Sizeof(startup))
+	// Prevent CreateProcess from duplicating redirected parent stdio into
+	// the child. Null standard handles let ConPTY establish its own console
+	// handles even when the agent or CI runner has redirected output.
+	startup.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	startup.ProcThreadAttributeList = attrs.List()
 	var pi windows.ProcessInformation
 	if err := windows.CreateProcess(app, line, nil, nil, false,

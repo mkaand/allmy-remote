@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -349,4 +350,32 @@ func (p *Pending) VerifyWindowsHelper(path string) error {
 		return errors.New("update helper does not match authenticated release")
 	}
 	return nil
+}
+
+// These names are created only by os.MkdirTemp inside the dedicated updater
+// root. The caller must hold its exclusive installation or agent lock and
+// ensure no staging worker is still running.
+var abandonedStageName = regexp.MustCompile("^\\.allmy-(update|transaction)-[0-9]+$")
+
+func CleanAbandoned(root string) error {
+	if err := privateDirectory(root); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !abandonedStageName.MatchString(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		if err := privateDirectory(path); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return CleanCompleted(root)
 }

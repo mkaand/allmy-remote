@@ -257,7 +257,7 @@ func handleLinuxUpdate(conn *net.UnixConn, uid string) error {
 	if err := rootOwnedPath(root, true); err != nil {
 		return err
 	}
-	if err := agentupdate.CleanCompleted(root); err != nil {
+	if err := agentupdate.CleanAbandoned(root); err != nil {
 		return err
 	}
 	exists, err := linuxUpdatePending(root)

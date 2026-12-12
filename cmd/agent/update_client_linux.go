@@ -128,6 +128,8 @@ type linuxUpdateResult struct {
 	origin   string
 	prepared *agentupdate.Prepared
 	pending  bool
+
+	retryRecovery bool
 }
 
 func (r linuxUpdateResult) discard() {
@@ -148,6 +150,8 @@ func checkLinuxUpdate(ctx context.Context, enabled bool, origin string) linuxUpd
 	answer, err := linuxUpdaterClient(query, 'Q', nil)
 	cancel()
 	if err != nil {
+		// No GitHub requests are made by this local-only recovery retry.
+		result.retryRecovery = true
 		return result
 	}
 	if answer == "pending\n" {
@@ -159,6 +163,9 @@ func checkLinuxUpdate(ctx context.Context, enabled bool, origin string) linuxUpd
 	}
 	root, err := linuxUserUpdateRoot()
 	if err != nil {
+		return result
+	}
+	if err := agentupdate.CleanAbandoned(root); err != nil {
 		return result
 	}
 	prepared, _ := agentupdate.CheckAndPrepare(ctx, origin, agentVersion, linuxUpdatePlatform, root)

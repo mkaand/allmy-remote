@@ -588,7 +588,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				cancelled := updateCtx.Err() != nil
 				updateCancel()
 				updateDone, updateCtx, updateCancel = nil, nil, nil
-				pendingRecovery = result.pending
+				pendingRecovery = result.pending || result.retryRecovery
 				eligible := result.pending || (result.prepared != nil && !cancelled && autoUpdateEnabled && loadLinuxAutoUpdate() && state.Valid() && state.Origin == result.origin)
 				if eligible && !quitting && remote == nil && (!busy || running) {
 					installResult = &result

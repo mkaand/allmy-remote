@@ -142,7 +142,7 @@ func (u *nativeUI) windowsUpdateTick() {
 		u.scheduleWindowsUpdate(agentupdate.CheckInterval)
 		return
 	}
-	if err := agentupdate.CleanCompleted(root); err != nil {
+	if err := agentupdate.CleanAbandoned(root); err != nil {
 		u.scheduleWindowsUpdate(agentupdate.CheckInterval)
 		return
 	}

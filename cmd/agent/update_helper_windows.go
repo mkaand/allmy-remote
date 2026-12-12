@@ -174,7 +174,7 @@ func removeWindowsUpdateHelper(root string) error {
 // startWindowsPending must run under the existing agent lock, on the GUI
 // thread with no active or stopping remote view. It never kills processes.
 func startWindowsPending(root string, mode windowsRestartMode) (bool, error) {
-	if err := agentupdate.CleanCompleted(root); err != nil {
+	if err := agentupdate.CleanAbandoned(root); err != nil {
 		return false, err
 	}
 	if _, err := os.Lstat(filepath.Join(root, "pending")); errors.Is(err, os.ErrNotExist) {

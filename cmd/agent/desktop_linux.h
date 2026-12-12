@@ -401,6 +401,7 @@ static int desktop_confirm_unpair(void) {
     gtk_widget_destroy(dialog);
     return response == GTK_RESPONSE_OK;
 }
+static int desktop_visible(void) { return gtk_widget_get_visible(window); }
 static int desktop_hide(void) {
     if (!tray_ready()) return 0;
     hide_intent = TRUE;

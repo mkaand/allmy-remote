@@ -317,13 +317,15 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		stroke = c.accent
 	}
 	rounded(d.DC, r, int32(12*u.dpi/96), fill, stroke)
-	if d.ID == idStartup || d.ID == idTray || d.ID == idAutoUpdate {
+	if d.ID == idStartup || d.ID == idTray || d.ID == idAutoUpdate || d.ID == idRemoteTerminal {
 		on := u.startEnabled
 		detail := "Connect automatically at sign-in"
 		if d.ID == idTray {
 			on, detail = p.minimize, "Keep running in the notification area"
 		} else if d.ID == idAutoUpdate {
 			on, detail = u.autoUpdateEnabled, "Install new versions automatically"
+		} else if d.ID == idRemoteTerminal {
+			on, detail = u.terminalEnabled, "Allow remote shell as this user"
 		}
 		s := func(n int) int32 { return int32(n * u.dpi / 96) }
 		name := uiRect{r.Left + s(14), r.Top + s(7), r.Right - s(66), r.Top + s(29)}
@@ -363,12 +365,13 @@ func (u *nativeUI) layoutAppearance() {
 	move(u.startup, 22, 397, 452, 48)
 	move(p.trayToggle, 22, 450, 452, 48)
 	move(u.autoUpdateButton, 22, 503, 452, 48)
-	move(p.themeLabel, 22, 565, 132, 28)
-	move(p.light, 156, 560, 100, 36)
-	move(p.auto, 262, 560, 100, 36)
-	move(p.dark, 368, 560, 106, 36)
-	move(u.unpair, 22, 610, 220, 36)
-	move(u.exit, 254, 610, 220, 36)
-	move(p.footer, 22, 658, 452, 24)
-	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(728-offset), 0x16)
+	move(u.terminalButton, 22, 556, 452, 48)
+	move(p.themeLabel, 22, 618, 132, 28)
+	move(p.light, 156, 613, 100, 36)
+	move(p.auto, 262, 613, 100, 36)
+	move(p.dark, 368, 613, 106, 36)
+	move(u.unpair, 22, 663, 220, 36)
+	move(u.exit, 254, 663, 220, 36)
+	move(p.footer, 22, 711, 452, 24)
+	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(781-offset), 0x16)
 }

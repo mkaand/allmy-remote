@@ -89,7 +89,7 @@ func (u *nativeUI) idleForWindowsUpdate() bool {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.remoteOffer == nil
+	return u.remoteOffer == nil && u.terminalOffer == nil && u.terminalActive == nil
 }
 
 func (u *nativeUI) windowsUpdateRestartMode() windowsRestartMode {

@@ -178,3 +178,16 @@ wrong-secret rejection before shell start, and permission withdrawal during
 blocked terminal input using a synthetic process. They do not replace native
 process or integrated TLS acceptance. Close is invoked exactly once by the
 endpoint; the adapter must make all blocked I/O interruptible.
+
+### Native Windows GUI integration (development only)
+
+Remote Terminal is a default-off, enrollment-scoped HKCU preference. A local
+confirmation is required to enable it. Changing the preference reconnects the
+control channel to renegotiate capability. Opt-out cancels an active terminal;
+unpair clears the permission. The GUI establishes the red tray indicator and
+Stop remote terminal action before approving an offer, and retains the
+indicator and update exclusion through process cleanup. Initial conservative
+policy requires the ordinary unlocked active console and a working tray;
+headless/locked operation needs explicit policy review before production.
+No production server startup enables the terminal coordinator yet. Linux GTK
+integration and physical UX acceptance remain pending.

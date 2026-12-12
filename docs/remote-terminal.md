@@ -89,3 +89,16 @@ E. Final review, separately approved production enablement, signed release,
 No dedicated empty release for OP-84F. Merge only the reviewed working terminal
 release after CI and owner-approved capability policy. Reference installation
 and deployment configuration are not changed by this development branch.
+
+### Linux adapter initial implementation
+
+Linux opens the exact PTY slave through TIOCGPTPEER, uses an ordinary-user
+Bash session with a controlling terminal, and supports bounded resize,
+interactive bytes and exit status. PID descriptors pin process identities;
+cleanup targets only the dedicated session while its leader is unreaped.
+Root execution is denied. Bash startup profiles are not loaded by this
+initial adapter. Deliberately detached descendants or processes with changed
+credentials are not a security containment guarantee; production lifecycle
+acceptance must address and explicitly document that limitation. No remote
+route or GUI calls the adapter yet. Windows ConPTY and integration remain
+pending.

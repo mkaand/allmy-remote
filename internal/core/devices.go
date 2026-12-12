@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/mkaand/allmy-remote/internal/media"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
+	"github.com/mkaand/allmy-remote/internal/terminal"
 )
 
 const (
@@ -43,17 +44,20 @@ type DeviceRegistry struct {
 	attempts     int
 	trustedProxy netip.Addr
 	media        *mediaCoordinator
+	terminal     *terminalCoordinator
 }
 
 type deviceConnection struct {
-	cancel     context.CancelFunc
-	lastSeen   time.Time
-	sample     *telemetry.Sample
-	externalIP string
-	generation uint64
-	mediaKey   string
-	secureOnly bool
-	automatic  bool
+	cancel             context.CancelFunc
+	lastSeen           time.Time
+	sample             *telemetry.Sample
+	externalIP         string
+	generation         uint64
+	mediaKey           string
+	secureOnly         bool
+	automatic          bool
+	terminalGeneration uint64
+	terminalKey        string
 }
 
 func NewDeviceRegistry(store *Store) *DeviceRegistry {
@@ -74,6 +78,9 @@ func (d *DeviceRegistry) Close() {
 	d.connections.Wait()
 	if d.media != nil {
 		d.media.close()
+	}
+	if d.terminal != nil {
+		d.terminal.close()
 	}
 }
 
@@ -316,6 +323,7 @@ type deviceView struct {
 	InternalIPAvailable bool               `json:"internal_ip_available"`
 	ExternalIPAvailable bool               `json:"external_ip_available"`
 	MediaAvailable      bool               `json:"media_available,omitempty"`
+	TerminalAvailable   bool               `json:"terminal_available,omitempty"`
 	ThumbnailAt         int64              `json:"thumbnail_at,omitempty"`
 }
 
@@ -328,6 +336,11 @@ func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
 	if d.media != nil && !d.media.viewerBoundary(r) {
 		for i := range devices {
 			devices[i].MediaAvailable = false
+		}
+	}
+	if d.terminal != nil && !d.terminal.viewerBoundary(r) {
+		for i := range devices {
+			devices[i].TerminalAvailable = false
 		}
 	}
 	writeJSON(w, 200, devices)
@@ -358,6 +371,7 @@ func (d *DeviceRegistry) snapshot(ctx context.Context) ([]deviceView, error) {
 		} else if c := d.active[v.ID]; c != nil && !c.lastSeen.IsZero() && d.now().Sub(c.lastSeen) < offlineAfter {
 			v.Status = "online"
 			v.MediaAvailable = d.media != nil && c.generation != 0
+			v.TerminalAvailable = d.terminal != nil && c.terminalGeneration != 0
 			v.ExternalIPAvailable = c.externalIP != ""
 			if c.sample != nil {
 				v.Metrics = &c.sample.Metrics
@@ -404,6 +418,9 @@ func (d *DeviceRegistry) revokeDevice(ctx context.Context, id string) (bool, err
 	d.removeThumbnail(id)
 	if d.media != nil {
 		d.media.hub.StopDevice(id)
+	}
+	if d.terminal != nil {
+		d.terminal.hub.StopDevice(id)
 	}
 	if c := d.active[id]; c != nil {
 		c.cancel()
@@ -492,6 +509,7 @@ type controlMessage struct {
 	CorrelationID string          `json:"correlation_id,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
 	Offer         *media.Offer    `json:"offer,omitempty"`
+	TerminalOffer *terminal.Offer `json:"terminal_offer,omitempty"`
 }
 
 func parseControl(data []byte, expected string) (controlMessage, bool) {
@@ -502,7 +520,7 @@ func parseControl(data []byte, expected string) (controlMessage, bool) {
 		return m, false
 	}
 	p := bytes.TrimSpace(m.Payload)
-	valid := m.Version == 1 && m.Type == expected && validName(m.ID) && m.CorrelationID == "" && m.Offer == nil
+	valid := m.Version == 1 && m.Type == expected && validName(m.ID) && m.CorrelationID == "" && m.Offer == nil && m.TerminalOffer == nil
 	if len(p) == 0 || bytes.Equal(p, []byte("null")) || bytes.Equal(p, []byte("{}")) {
 		return m, valid
 	}
@@ -553,6 +571,9 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		if d.media != nil && entry.generation != 0 {
 			d.media.hub.StopConnection(id, entry.generation)
 		}
+		if d.terminal != nil && entry.terminalGeneration != 0 {
+			d.terminal.hub.StopConnection(id, entry.terminalGeneration)
+		}
 		if d.active[id] == entry {
 			delete(d.active, id)
 		}
@@ -570,6 +591,15 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if d.terminal != nil && d.terminal.localRequest(r) {
+			if d.media != nil && d.media.localRequest(r) {
+				protocols = append([]string{terminal.CombinedControlProtocol}, protocols...)
+			}
+			protocols = append([]string{terminal.ControlProtocol}, protocols...)
+			if d.media != nil && d.media.localRequest(r) {
+				protocols[0], protocols[1] = protocols[1], protocols[0]
+			}
+		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: protocols})
 	if err != nil {
@@ -577,7 +607,9 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(64 << 10)
-	automatic := conn.Subprotocol() == media.AutomaticControlProtocol
+	combined := conn.Subprotocol() == terminal.CombinedControlProtocol
+	terminalNegotiated := combined || conn.Subprotocol() == terminal.ControlProtocol
+	automatic := combined || conn.Subprotocol() == media.AutomaticControlProtocol
 	secureControl := automatic || conn.Subprotocol() == media.SecureControlProtocol
 	mediaNegotiated := secureControl || conn.Subprotocol() == media.ControlProtocol
 
@@ -602,7 +634,7 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		var sample *telemetry.Sample
 		p := bytes.TrimSpace(msg.Payload)
 		if expected == "heartbeat" && len(p) != 0 && !bytes.Equal(p, []byte("null")) && !bytes.Equal(p, []byte("{}")) {
-			if conn.Subprotocol() != telemetry.Protocol && !mediaNegotiated {
+			if conn.Subprotocol() != telemetry.Protocol && !mediaNegotiated && !terminalNegotiated {
 				return
 			}
 			value, err := telemetry.Parse(p)
@@ -642,9 +674,19 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 				offer = d.media.offerLocked(id, entry)
 			}
 		}
+		var terminalOffer *terminal.Offer
+		if terminalNegotiated {
+			if entry.terminalGeneration == 0 && !d.terminal.bindLocked(entry) {
+				d.mu.Unlock()
+				return
+			}
+			if expected == "heartbeat" && offer == nil {
+				terminalOffer = d.terminal.offerLocked(id, entry)
+			}
+		}
 		d.mu.Unlock()
 		previous = now
-		ack := controlMessage{Version: 1, Type: expected + "_ack", ID: msg.ID, CorrelationID: msg.ID, Offer: offer}
+		ack := controlMessage{Version: 1, Type: expected + "_ack", ID: msg.ID, CorrelationID: msg.ID, Offer: offer, TerminalOffer: terminalOffer}
 		data, err = json.Marshal(ack)
 		if err != nil {
 			return

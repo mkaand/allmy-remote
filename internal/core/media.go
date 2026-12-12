@@ -346,6 +346,10 @@ func (m *mediaCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		status(w, 409, "device_unavailable")
 		return
 	}
+	if d.terminal != nil && d.terminal.busyLocked(input.Device) {
+		status(w, 409, "device_busy")
+		return
+	}
 	if (m.proxied || c.secureOnly) && !input.Secure {
 		status(w, 403, "secure_media_required")
 		return
@@ -566,4 +570,13 @@ func (m *mediaCoordinator) attachViewer(w http.ResponseWriter, r *http.Request) 
 	} else {
 		log.Printf("media ref=%s stage=viewer_attachment_denied", media.DiagnosticRef(input.Session))
 	}
+}
+
+func (m *mediaCoordinator) busyLocked(device string) bool {
+	for _, rec := range m.records {
+		if rec.session.Binding.Device == device && !ended(rec.session) {
+			return true
+		}
+	}
+	return false
 }

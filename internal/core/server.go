@@ -58,6 +58,9 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 		if auth.devices.media != nil {
 			auth.devices.media.register(mux)
 		}
+		if auth.devices.terminal != nil {
+			auth.devices.terminal.register(mux)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

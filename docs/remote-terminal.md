@@ -139,3 +139,16 @@ synthetic WebSocket peers, not real shell execution. HTTP authentication,
 current local capability/opt-in, cross-feature session exclusion, endpoint
 shell execution and update deferral still require integration. No server route
 is registered in this increment.
+
+### Server integration (isolated only)
+
+A separate terminal coordinator implements purpose-specific request, status,
+approve, stop and authenticated attachment routes in the isolated TLS test
+harness. Terminal control negotiation has separate terminal-only and combined
+desktop/terminal subprotocols; legacy clients do not gain the terminal
+capability. Device revocation, login replacement/logout and control loss
+cancel terminal sessions. Admission checks reject simultaneous live desktop
+and terminal records for a device. Full cross-feature draining exclusion must
+still be enforced by the native agent. No production startup/config flag
+constructs the coordinator yet. Agent opt-in, native execution and UI remain
+pending.

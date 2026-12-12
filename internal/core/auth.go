@@ -140,7 +140,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := sha256.Sum256(raw)
 	// Serialize login replacement with media admission and revocation.
-	if a.devices.media != nil {
+	if a.devices.media != nil || a.devices.terminal != nil {
 		a.devices.mu.Lock()
 		defer a.devices.mu.Unlock()
 	}
@@ -166,6 +166,9 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.devices.media != nil {
 		a.devices.media.stopAllLocked()
+	}
+	if a.devices.terminal != nil {
+		a.devices.terminal.stopAllLocked()
 	}
 	http.SetCookie(w, sessionCookie(base64.RawURLEncoding.EncodeToString(raw), int(sessionTTL.Seconds())))
 	status(w, 200, "authenticated")
@@ -210,7 +213,7 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 		status(w, 401, "unauthorized")
 		return
 	}
-	if a.devices.media != nil {
+	if a.devices.media != nil || a.devices.terminal != nil {
 		a.devices.mu.Lock()
 		defer a.devices.mu.Unlock()
 	}
@@ -231,6 +234,9 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.devices.media != nil {
 		a.devices.media.stopLoginLocked(hash)
+	}
+	if a.devices.terminal != nil {
+		a.devices.terminal.stopLoginLocked(hash)
 	}
 	status(w, 200, "logged_out")
 }

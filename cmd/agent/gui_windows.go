@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
@@ -107,8 +108,12 @@ type nativeUI struct {
 	displayEpoch               atomic.Uint64
 	displayState               atomic.Uint32
 
-	autoUpdateButton  uintptr
-	autoUpdateEnabled bool
+	autoUpdateButton    uintptr
+	autoUpdateEnabled   bool
+	updateCheckContext  context.Context
+	updateCheckCancel   context.CancelFunc
+	updateCheckDone     chan windowsUpdateResult
+	updateImmediate     bool
 }
 
 var currentUI *nativeUI
@@ -375,6 +380,7 @@ func (u *nativeUI) stopWork() {
 
 func (u *nativeUI) quit() {
 	u.exiting = true
+	u.stopWindowsUpdatePolling()
 	u.stopPreview()
 	if u.preview != nil {
 		return
@@ -425,6 +431,7 @@ func (u *nativeUI) command(id int) {
 			alert(u.hwnd, "Could not save Auto Update preference.", false)
 		} else {
 			u.autoUpdateEnabled = want
+			u.windowsUpdatePreferenceChanged()
 		}
 		u.refresh()
 	case idTray:
@@ -535,6 +542,14 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.menu()
 			}
 			return 0
+		case wmWindowsUpdateResult:
+			u.receiveWindowsUpdateResult()
+			return 0
+		case 0x0113: // WM_TIMER
+			if wparam == windowsUpdateTimer {
+				u.windowsUpdateTick()
+				return 0
+			}
 		case wmRemote:
 			u.dispatchRemoteOffer()
 			return 0
@@ -587,6 +602,10 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 }
 
 func runGUI(auto bool) error {
+	return runGUIWithRestart(auto, nil)
+}
+
+func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	path, lock, err := localPaths()
@@ -598,6 +617,19 @@ func runGUI(auto bool) error {
 		on, err := startupEnabled()
 		if err != nil || !on {
 			return errors.New("Windows startup is not enabled")
+		}
+	}
+	if root, err := windowsUpdateRoot(path, false); err == nil {
+		if restart == nil {
+			_, minimize := readPreferences()
+			s, _ := load(path)
+			mode := windowsRestartMode{hidden: auto && minimize && s.Valid(), connect: s.Valid()}
+			if started, _ := startWindowsPending(root, mode); started {
+				return nil
+			}
+		} else {
+			// Restart has already waited for the helper to exit.
+			_ = removeWindowsUpdateHelper(root)
 		}
 	}
 	user32.NewProc("SetProcessDPIAware").Call()
@@ -652,11 +684,26 @@ func runGUI(auto bool) error {
 	u.autoUpdateEnabled = loadWindowsAutoUpdate()
 	u.tray = u.notify(0, "Open agent")
 	u.reload()
-	if !auto || !u.tray || !u.appearance.minimize || !u.state.Valid() {
+	hidden := auto && u.tray && u.appearance.minimize && u.state.Valid()
+	connect := u.state.Valid()
+	if restart != nil {
+		hidden = restart.hidden && u.tray
+		connect = restart.connect && u.state.Valid()
+	}
+	if !hidden {
 		show(hwnd, true)
 	}
-	if u.state.Valid() {
+	if connect {
 		u.start()
+	}
+	defer u.shutdownWindowsUpdatePolling()
+	if u.autoUpdateEnabled || u.windowsPendingExists() {
+		delay := windowsUpdateStartupDelay()
+		if restart != nil {
+			// A failed helper restart must not become an immediate retry loop.
+			delay = 10 * time.Minute
+		}
+		u.scheduleWindowsUpdate(delay)
 	}
 	var msg winMessage
 	for {

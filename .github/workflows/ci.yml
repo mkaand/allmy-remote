@@ -78,6 +78,7 @@ jobs:
           python3 -m unittest discover -s tests -p test_publication.py -v
           python3 -m unittest discover -s tests -p test_agent_set.py -v
           python3 -m unittest discover -s tests -p test_agent_release.py -v
+          python3 -m unittest discover -s tests -p test_agent_publication.py -v
       - name: Updater state machine and Compose contract
         run: |
           python3 -m unittest discover -s tests -p test_updater.py -v
@@ -349,3 +350,59 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_preview.py
+
+
+  publish-agent-release:
+    name: Publish signed agent release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [publish-preview, agent-release-set, linux-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: allmy-remote-agent-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Retrieve exact tested binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" >/dev/null
+      - name: Sign complete release with pinned key
+        env:
+          AGENT_UPDATE_SIGNING_KEY_PEM: ${{ secrets.AGENT_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/agent-signing.XXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          test -n "$AGENT_UPDATE_SIGNING_KEY_PEM"
+          printf '%s\n' "$AGENT_UPDATE_SIGNING_KEY_PEM" > "$keydir/private.pem"
+          unset AGENT_UPDATE_SIGNING_KEY_PEM
+          python3 - "$keydir/public.der" <<'PY'
+          import pathlib, re, sys
+          raw = pathlib.Path("internal/agentupdate/trusted-key.hex").read_text(encoding="ascii").strip()
+          if not re.fullmatch(r"[0-9a-f]{64}", raw) or raw == "0" * 64:
+              raise SystemExit("Release public key not provisioned")
+          pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex("302a300506032b6570032100" + raw))
+          PY
+          openssl pkey -pubin -inform DER -in "$keydir/public.der" -out "$keydir/public.pem"
+          python3 scripts/prepare_agent_release.py \
+            --root "$RUNNER_TEMP/agent-set" --output "$RUNNER_TEMP/signed-agent-release" \
+            --version "v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA" \
+            --min-server "$GITHUB_RUN_NUMBER" --max-server "$GITHUB_RUN_NUMBER" \
+            --signing-key "$keydir/private.pem" --public-key "$keydir/public.pem"
+      - name: Publish verified draft, then make public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_RELEASE_DIR: ${{ runner.temp }}/signed-agent-release
+        run: python3 scripts/publish_agent_release.py

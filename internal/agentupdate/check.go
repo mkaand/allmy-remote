@@ -3,6 +3,7 @@ package agentupdate
 import (
 	"context"
 	"crypto/ed25519"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,12 +15,14 @@ import (
 	"time"
 )
 
-// Only release builds may inject the independently provisioned public key.
-// Development and unprovisioned builds fail closed without network requests.
+// The public key is pinned in the tested source revision. An unprovisioned
+// build fails closed without network requests.
+//
+//go:embed trusted-key.hex
 var embeddedPublicKeyHex string
 
 func TrustedKey() (ed25519.PublicKey, error) {
-	return parseTrustKey(embeddedPublicKeyHex)
+	return parseTrustKey(strings.TrimSuffix(embeddedPublicKeyHex, "\n"))
 }
 
 func parseTrustKey(value string) (ed25519.PublicKey, error) {

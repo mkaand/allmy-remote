@@ -108,6 +108,8 @@ func runLinuxDesktop(auto bool) error {
 		C.desktop_show()
 	}
 	C.desktop_set_startup(cbool(startupEnabled))
+	autoUpdateEnabled := loadLinuxAutoUpdate()
+	C.desktop_set_auto_update(cbool(autoUpdateEnabled))
 	var state agent.State
 	var ready, busy, running, quitting bool
 	var cancel, cancelKeyring context.CancelFunc
@@ -443,6 +445,14 @@ func runLinuxDesktop(auto bool) error {
 					startupEnabled = enabled
 					startupErr = nil
 				}
+			case C.ACTION_AUTO_UPDATE:
+				enabled := C.desktop_auto_update() != 0
+				if err := saveLinuxAutoUpdate(enabled); err != nil {
+					C.desktop_set_auto_update(cbool(autoUpdateEnabled))
+					desktopStatus("Could not save Auto Update preference.")
+				} else {
+					autoUpdateEnabled = enabled
+				}
 			case C.ACTION_THEME:
 				next := C.GoString(C.desktop_theme())
 				if err := saveLinuxTheme(next); err != nil {
@@ -505,6 +515,14 @@ func linuxDesktopSmoke() error {
 		return errors.New("GTK initialization failed")
 	}
 	defer C.desktop_destroy()
+	C.desktop_set_auto_update(1)
+	if C.desktop_auto_update() != 1 {
+		return errors.New("Auto Update switch did not turn on")
+	}
+	C.desktop_set_auto_update(0)
+	if C.desktop_auto_update() != 0 {
+		return errors.New("Auto Update switch did not turn off")
+	}
 	desktopApplyTheme("light")
 	desktopApplyTheme("dark")
 	desktopApplyTheme("auto")

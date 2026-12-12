@@ -42,6 +42,7 @@ const (
 )
 
 const idStopView = 113
+const idAutoUpdate = 114
 
 type windowClass struct {
 	Size, Style                        uint32
@@ -105,6 +106,9 @@ type nativeUI struct {
 	remoteIcon                 uintptr
 	displayEpoch               atomic.Uint64
 	displayState               atomic.Uint32
+
+	autoUpdateButton  uintptr
+	autoUpdateEnabled bool
 }
 
 var currentUI *nativeUI
@@ -182,14 +186,15 @@ func (u *nativeUI) build() error {
 	p.preferences = u.control("STATIC", "Preferences", 0, 22, 370, 452, 25, 0)
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
-	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 512, 132, 28, 0)
-	p.light = u.control("BUTTON", "Light", button, 156, 507, 100, 36, idLight)
-	p.auto = u.control("BUTTON", "Auto", button, 262, 507, 100, 36, idAuto)
-	p.dark = u.control("BUTTON", "Dark", button, 368, 507, 106, 36, idDark)
-	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 557, 220, 36, idUnpair)
-	u.exit = u.control("BUTTON", "Exit", button, 254, 557, 220, 36, idExit)
-	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 605, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	u.autoUpdateButton = u.control("BUTTON", "Auto Update", button, 22, 503, 452, 48, idAutoUpdate)
+	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 565, 132, 28, 0)
+	p.light = u.control("BUTTON", "Light", button, 156, 560, 100, 36, idLight)
+	p.auto = u.control("BUTTON", "Auto", button, 262, 560, 100, 36, idAuto)
+	p.dark = u.control("BUTTON", "Dark", button, 368, 560, 106, 36, idDark)
+	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 610, 220, 36, idUnpair)
+	u.exit = u.control("BUTTON", "Exit", button, 254, 610, 220, 36, idExit)
+	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 658, 452, 24, 0)
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -273,6 +278,7 @@ func (u *nativeUI) refresh() {
 	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
+	enable(u.autoUpdateButton, !u.exiting)
 	u.repaint()
 }
 
@@ -410,6 +416,17 @@ func (u *nativeUI) command(id int) {
 			return
 		}
 		u.reload()
+	case idAutoUpdate:
+		if u.exiting {
+			return
+		}
+		want := !u.autoUpdateEnabled
+		if err := saveWindowsAutoUpdate(want); err != nil {
+			alert(u.hwnd, "Could not save Auto Update preference.", false)
+		} else {
+			u.autoUpdateEnabled = want
+		}
+		u.refresh()
 	case idTray:
 		if u.tray {
 			u.changePreference(u.appearance.mode, !u.appearance.minimize)
@@ -555,7 +572,8 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		default:
 			if msg == u.taskbar && msg != 0 {
-				u.tray = u.notify(0, "Open agent")
+				u.autoUpdateEnabled = loadWindowsAutoUpdate()
+	u.tray = u.notify(0, "Open agent")
 				if !u.tray {
 					u.stopPreview()
 					show(hwnd, true)

@@ -317,11 +317,13 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		stroke = c.accent
 	}
 	rounded(d.DC, r, int32(12*u.dpi/96), fill, stroke)
-	if d.ID == idStartup || d.ID == idTray {
+	if d.ID == idStartup || d.ID == idTray || d.ID == idAutoUpdate {
 		on := u.startEnabled
 		detail := "Connect automatically at sign-in"
 		if d.ID == idTray {
 			on, detail = p.minimize, "Keep running in the notification area"
+		} else if d.ID == idAutoUpdate {
+			on, detail = u.autoUpdateEnabled, "Install new versions automatically"
 		}
 		s := func(n int) int32 { return int32(n * u.dpi / 96) }
 		name := uiRect{r.Left + s(14), r.Top + s(7), r.Right - s(66), r.Top + s(29)}
@@ -360,12 +362,13 @@ func (u *nativeUI) layoutAppearance() {
 	move(p.preferences, 22, 370, 452, 25)
 	move(u.startup, 22, 397, 452, 48)
 	move(p.trayToggle, 22, 450, 452, 48)
-	move(p.themeLabel, 22, 512, 132, 28)
-	move(p.light, 156, 507, 100, 36)
-	move(p.auto, 262, 507, 100, 36)
-	move(p.dark, 368, 507, 106, 36)
-	move(u.unpair, 22, 557, 220, 36)
-	move(u.exit, 254, 557, 220, 36)
-	move(p.footer, 22, 605, 452, 24)
-	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(675-offset), 0x16)
+	move(u.autoUpdateButton, 22, 503, 452, 48)
+	move(p.themeLabel, 22, 565, 132, 28)
+	move(p.light, 156, 560, 100, 36)
+	move(p.auto, 262, 560, 100, 36)
+	move(p.dark, 368, 560, 106, 36)
+	move(u.unpair, 22, 610, 220, 36)
+	move(u.exit, 254, 610, 220, 36)
+	move(p.footer, 22, 658, 452, 24)
+	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(728-offset), 0x16)
 }

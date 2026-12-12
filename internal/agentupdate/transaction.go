@@ -329,3 +329,24 @@ func CleanCompleted(root string) error {
 	}
 	return os.RemoveAll(path)
 }
+
+// PrepareWindowsHelper copies only the authenticated new GUI into the fixed
+// helper path. The helper is outside the pending directory so Finish can
+// remove the recovery data while the helper is running.
+func (p *Pending) PrepareWindowsHelper() (string, error) {
+	if p.platform != "windows/amd64" {
+		return "", errors.New("Windows helper requires a Windows release")
+	}
+	path := filepath.Join(p.root, "allmy-update-helper.exe")
+	if err := prepareReplacement(filepath.Join(p.root, pendingName, "binaries", "allmy-remote.exe"), path, p.pkg.Binaries["allmy-remote.exe"]); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (p *Pending) VerifyWindowsHelper(path string) error {
+	if p.platform != "windows/amd64" || !fileMatches(path, p.pkg.Binaries["allmy-remote.exe"]) {
+		return errors.New("update helper does not match authenticated release")
+	}
+	return nil
+}

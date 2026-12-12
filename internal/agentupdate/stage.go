@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Stage holds only the new verified binaries. It contains no backup or old
@@ -138,4 +139,22 @@ func VerifyStage(dir string, p Package, platform string) error {
 		}
 	}
 	return nil
+}
+
+// Discard removes only a prepared staging directory within the private root.
+// A committed pending transaction is never discarded here.
+func (s Stage) Discard(root string) error {
+	if err := privateDirectory(root); err != nil {
+		return err
+	}
+	if filepath.Dir(s.Dir) != root || !strings.HasPrefix(filepath.Base(s.Dir), ".allmy-update-") {
+		return errors.New("invalid stage cleanup path")
+	}
+	if _, err := os.Lstat(s.Dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := privateDirectory(s.Dir); err != nil {
+		return err
+	}
+	return os.RemoveAll(s.Dir)
 }

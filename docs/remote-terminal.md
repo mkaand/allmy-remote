@@ -1,0 +1,91 @@
+# OP-85: Remote terminal design (development only)
+
+## Scope and current status
+
+Windows and Linux are equal targets. Provide an interactive browser terminal
+for an authorized operator on an enrolled device: Windows PowerShell via
+ConPTY, Linux Bash via PTY, UTF-8 stream, ANSI rendering, resize and Ctrl+C.
+No file manager, clipboard synchronization, remote desktop input, elevation,
+system services, new listening ports, or persistent shell history on the server.
+The shell runs with the existing ordinary agent user identity. Native shell
+history/profile behavior belongs to the local OS; it is not managed by the relay.
+
+The initial implementation is a standalone protocol package, not a route,
+shell launcher or production capability. No terminal button activation,
+database migration, Compose change or portal change in this phase.
+
+## Authorization proposal (owner approval required before activation)
+
+Terminal is more powerful than view-only desktop. Pairing and remote desktop
+permission must not implicitly authorize shell access. Recommend a separate
+persistent per-device local opt-in, default OFF, with a visible terminal-active
+indicator and local Stop. An authenticated dashboard operator explicitly
+requests each session. With opt-in ON no separate physical confirmation is
+needed per session; OFF or opt-out immediately denies new sessions and closes
+existing terminal sessions. Exact local authorization UX and lock-screen
+behavior require owner approval before integration. Do not silently enable
+terminal on an existing paired device. Existing desktop and updater behavior
+remain unchanged except that a future update must defer while a terminal is
+active or closing.
+
+## Transport and trust
+
+Use separate terminal capability negotiation, session purpose, role tickets,
+HTTP endpoints and WebSocket subprotocol allmy.terminal.v1. No desktop ticket,
+offer, relay frame or secret may be reused. Bind to authenticated operator
+login, enrolled device and current connection generation. Exact HTTPS origin
+and existing same-origin CSRF protections remain mandatory. Require both
+role-bound single-use attachments and authenticated browser key confirmation
+before shell launch. Trust the self-hosted server as in current media v3:
+fresh 128-bit session secret delivered only over authenticated HTTPS to the
+two peers. Encryption does not protect against a malicious server supplying
+keys or browser code. No secret, input, output or command payload in logs,
+URLs or persistent server storage.
+
+Separate HKDF-SHA256 AES-256-GCM keys for each direction, salt UTF-8 canonical
+43-character base64url session ID, info allmy.terminal.v1/<direction>/aes-256-gcm.
+Direction is browser-to-agent or agent-to-browser. Separate HKDF proof key
+info allmy.terminal.v1/<direction>/ready/hmac-sha256; HMAC message
+allmy.terminal.v1/<direction>/ready/<session-id>. Fresh secret and ID every
+session. Never resume or reset sequences with the same keys. First message in
+each direction is encrypted 32-byte Ready proof, no other message before it.
+Browser proof must be verified before starting the shell; the agent proof
+confirms the agent direction before the viewer enables input.
+
+Wire header 16 bytes: ASCII T, version 1, direction 1 or 2, kind, big-endian
+uint64 sequence (starts at 1 and increases exactly by 1), uint32 plaintext
+length. AAD is the complete header; nonce four zero bytes + big-endian sequence.
+Ciphertext includes 16-byte GCM tag. One WebSocket binary message per packet.
+Maximum payload 16 KiB, maximum packet 16416 bytes. Kinds:
+1 Ready (32 bytes, both directions); 2 Input (1..16384, browser to agent);
+3 Resize (two uint16 big-endian columns and rows, 1..500 and 1..250);
+4 Output (1..16384, agent to browser); 5 Exit (uint32 exit status, agent to
+browser, final). Input/output are raw terminal bytes, not JSON commands.
+Reject bad headers, directions, lengths, GCM tags, replay, skipped sequences,
+resize bounds and unexpected Ready. Any error ends the session.
+
+## Lifecycle integration and next stages
+
+Use bounded backpressure, cancellation-aware I/O and bounded memory. Never
+drop terminal bytes as one might drop desktop frames; close on prolonged
+backpressure. No unlimited queue or scrollback. Browser rendering must treat
+shell output as untrusted, with no automatic clipboard writes, clickable
+command execution or arbitrary HTML. Use a bundled, pinned terminal emulator.
+A single exclusive remote interactive session per device is recommended for
+the initial release. Agent quit, logout/revocation, control generation loss,
+local Stop, browser close and transport failure must terminate the shell and
+its attached process tree; no automatic session restoration. OS-specific
+process cleanup and privilege checks must be tested, not assumed.
+
+A. Independent terminal framing, encryption, validation and adversarial tests.
+B. Linux PTY / Windows ConPTY adapters and process lifecycle tests; no routes.
+C. Purpose-bound server/agent authorization, bounded duplex relay and synthetic
+   integration. Confirm local permission policy with owner before enabling.
+D. Browser terminal, cross-language crypto fixtures, local controls, update
+   deferral integration and regression tests.
+E. Final review, separately approved production enablement, signed release,
+   real Windows/Linux automatic update acceptance (OP-84F) and terminal tests.
+
+No dedicated empty release for OP-84F. Merge only the reviewed working terminal
+release after CI and owner-approved capability policy. Reference installation
+and deployment configuration are not changed by this development branch.

@@ -58,6 +58,702 @@ jobs:
         run: go test -mod=readonly -race ./...
       - name: Media parser fuzz
         run: go test -mod=readonly ./internal/media -run '^$' -fuzz '^FuzzParseFrame$' -fuzztime=5s -parallel=2
+      - name: Terminal packet parser fuzz
+        run: go test -mod=readonly ./internal/terminal -run '^        env:
+          ALLMY_MEDIA_PERF: '1'
+        run: go test -mod=readonly ./internal/media -run '^TestSyntheticRelayPerformance$' -count=1 -v
+      - name: Static asset performance
+        run: go test -mod=readonly ./internal/core -run '^TestStaticRevalidation$' -count=1 -v
+      - name: Static binary
+        run: CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /tmp/allmy-remote ./cmd/server
+      - name: Browser acceptance
+        working-directory: web
+        env:
+          ALLMY_TEST_BINARY: /tmp/allmy-remote
+        run: |
+          npx --no-install playwright install --with-deps chromium webkit
+          npm test
+      - name: Publication contract tests
+        run: |
+          python3 -m unittest discover -s tests -p test_publication.py -v
+          python3 -m unittest discover -s tests -p test_agent_set.py -v
+          python3 -m unittest discover -s tests -p test_agent_release.py -v
+          python3 -m unittest discover -s tests -p test_agent_publication.py -v
+      - name: Updater state machine and Compose contract
+        run: |
+          python3 -m unittest discover -s tests -p test_updater.py -v
+          python3 tests/updater_compose_contract.py
+      - name: Container build
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg RELEASE_VERSION="0.2.0-preview.$GITHUB_RUN_NUMBER" \
+            --build-arg RELEASE_REVISION="$GITHUB_SHA" \
+            --build-arg RELEASE_SEQUENCE="$GITHUB_RUN_NUMBER" -t allmy-remote:ci .
+      - name: Container smoke test
+        run: |
+          set -eu
+          trap 'docker rm -f allmy-remote-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name allmy-remote-ci --read-only --tmpfs /data:rw,noexec,nosuid,size=16m,uid=65532,gid=65532,mode=0700 --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18080:8080 allmy-remote:ci
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health | grep -F '"status":"ok"'
+          curl --fail --silent --show-error http://127.0.0.1:18080/ready | grep -F '"status":"ready"'
+          curl --fail --silent --show-error http://127.0.0.1:18080/ | grep -F 'Development preview'
+          python3 scripts/verify_release.py allmy-remote:ci http://127.0.0.1:18080 allmy-remote-ci
+          curl --fail --silent --show-error http://127.0.0.1:18080/app.js > /tmp/allmy-web.js
+          test -s /tmp/allmy-web.js
+          docker stop -t 10 allmy-remote-ci
+          test "$(docker inspect -f '{{.State.ExitCode}}' allmy-remote-ci)" = 0
+      - name: Compose persistence acceptance
+        run: |
+          docker tag allmy-remote:ci allmy-remote:preview
+          python3 tests/preview_persistence.py
+      - name: Export tested server image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/server-image"
+          docker image inspect --format '{{.Id}}' allmy-remote:ci > "$RUNNER_TEMP/server-image/image-id.txt"
+          docker save -o "$RUNNER_TEMP/server-image/server.tar" allmy-remote:ci
+          cd "$RUNNER_TEMP/server-image"
+          sha256sum server.tar image-id.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        with:
+          name: allmy-remote-tested-server
+          path: |
+            ${{ runner.temp }}/server-image/server.tar
+            ${{ runner.temp }}/server-image/image-id.txt
+            ${{ runner.temp }}/server-image/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  windows-agent:
+    name: Windows agent checks
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Agent tests
+        run: |
+          python tools/windows_icon.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent
+      - name: Capture encoding benchmark
+        run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
+      - name: Agent build
+        run: |
+          $version = "0.2.0-preview.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent.exe ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=readonly -trimpath -ldflags="-s -w -H=windowsgui -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote.exe ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\allmy-agent.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "v$version") { throw "Agent version mismatch" }
+          Write-Host "Agent version: $actual"
+          $checksums = @("allmy-agent.exe", "allmy-remote.exe") | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant()
+            "$hash  $_"
+          }
+          $checksums | Set-Content -Encoding ascii SHA256SUMS
+          @("version=v$version", "revision=$env:GITHUB_SHA", "platform=windows/amd64") | Set-Content -Encoding ascii BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-windows-x64-preview
+          path: |
+            allmy-agent.exe
+            allmy-remote.exe
+            SHA256SUMS
+            BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-agent:
+    name: Linux agent checks
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Build baseline bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git build-essential libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev libxcb1-dev libxcb-randr0-dev pkg-config xvfb xauth
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Credential provisioning policy checks
+        run: |
+          bash -n deploy/credentials/provision-broker.sh
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 yes no)" = tpm
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 no no)" = host
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 249 no yes)" = legacy
+          if bash deploy/credentials/provision-broker.sh --test-selection 249 no no; then exit 1; fi
+          if bash deploy/credentials/provision-broker.sh --test-selection 246 no yes; then exit 1; fi
+      - name: Linux agent tests
+        run: |
+          go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture
+          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/telemetry ./internal/capture ./cmd/agent
+          ALLMY_LINUX_GUI_SMOKE=1 xvfb-run -a go test -mod=readonly -tags linuxdesktop ./cmd/agent -run '^TestLinuxDesktopSmoke$' -count=1
+      - name: Linux amd64 agent build
+        run: |
+          set -euo pipefail
+          # Container UID and runner workspace ownership can differ. Trust
+          # only this checkout, then verify the exact workflow revision.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git status --porcelain >/dev/null
+          version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
+          test "$(./allmy-agent --version)" = "v$version"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote ./cmd/agent
+          test "$(./allmy-remote --version)" = "v$version"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w -X main.brokerVersion=$version" -o allmy-credential-broker ./cmd/credential-broker
+          test "$(./allmy-credential-broker --version)" = "v$version"
+          sha256sum allmy-agent allmy-remote allmy-credential-broker > SHA256SUMS
+          printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\n' "$version" "$GITHUB_SHA" > BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-linux-x64-preview
+          path: |
+            allmy-agent
+            allmy-remote
+            allmy-credential-broker
+            SHA256SUMS
+            BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+  agent-release-set:
+    name: Cross-platform agent release set
+    needs: [windows-agent, linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify all supported platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" > "$RUNNER_TEMP/agent-release.json"
+          cat "$RUNNER_TEMP/agent-release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-release-manifest
+          path: ${{ runner.temp }}/agent-release.json
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-installer:
+    name: Linux installer and Noble compatibility package
+    needs: [linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Installer policy tests
+        run: |
+          python3 -m unittest discover -s tests -p test_linux_installer.py -v
+          bash -n deploy/linux/build-portal-backport.sh
+      - name: Noble build dependencies
+        run: |
+          set -euo pipefail
+          # Scope APT to the Ubuntu sources on this disposable hosted runner.
+          # Third-party runner repositories (e.g. Microsoft) are unnecessary
+          # for this build. Keep normal Ubuntu archive signature validation.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99-allmy-ci-ubuntu-only >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential devscripts equivs fakeroot quilt curl ca-certificates
+      - name: Assemble same-revision installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/linux-installer"
+          mkdir -p "$bundle"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$bundle"
+          cd "$bundle"
+          sha256sum --strict -c SHA256SUMS
+          grep -qx "revision=$GITHUB_SHA" BUILD-INFO
+          grep -qx "version=v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" BUILD-INFO
+          grep -qx 'platform=linux/amd64' BUILD-INFO
+          cd "$GITHUB_WORKSPACE"
+          bash deploy/linux/build-portal-backport.sh "$bundle"
+          cp deploy/credentials/provision-broker.sh deploy/credentials/allmy-remote-credential@.service deploy/credentials/allmy-remote-credential@.socket deploy/credentials/allmy-remote-credential-legacy.conf "$bundle/"
+          cp deploy/linux/install-linux.py deploy/linux/build-portal-backport.sh deploy/linux/com.allmy.Remote.desktop deploy/linux/allmy-remote-update@.service deploy/linux/allmy-remote-update@.socket "$bundle/"
+          cd "$bundle"
+          sha256sum -- * > INSTALL-SHA256SUMS
+          sha256sum --strict -c INSTALL-SHA256SUMS
+          sha256sum INSTALL-SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-remote-linux-installer
+          path: ${{ runner.temp }}/linux-installer/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-preview:
+    name: Publish verified GHCR preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [core, windows-agent, linux-agent, agent-release-set, linux-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    concurrency:
+      group: allmy-remote-ghcr-preview
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Load exact tested server image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tested-server"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-remote-tested-server --dir "$RUNNER_TEMP/tested-server"
+          cd "$RUNNER_TEMP/tested-server"
+          sha256sum -c SHA256SUMS
+          docker load -i server.tar
+          test "$(docker image inspect --format '{{.Id}}' allmy-remote:ci)" = "$(cat image-id.txt)"
+      - name: Publish verified image, discovery last
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_preview.py
+
+
+  publish-agent-release:
+    name: Publish signed agent release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [publish-preview, agent-release-set, linux-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: allmy-remote-agent-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Retrieve exact tested binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" >/dev/null
+      - name: Sign complete release with pinned key
+        env:
+          AGENT_UPDATE_SIGNING_KEY_PEM: ${{ secrets.AGENT_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/agent-signing.XXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          test -n "$AGENT_UPDATE_SIGNING_KEY_PEM"
+          printf '%s\n' "$AGENT_UPDATE_SIGNING_KEY_PEM" > "$keydir/private.pem"
+          unset AGENT_UPDATE_SIGNING_KEY_PEM
+          python3 - "$keydir/public.der" <<'PY'
+          import pathlib, re, sys
+          raw = pathlib.Path("internal/agentupdate/trusted-key.hex").read_text(encoding="ascii").strip()
+          if not re.fullmatch(r"[0-9a-f]{64}", raw) or raw == "0" * 64:
+              raise SystemExit("Release public key not provisioned")
+          pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex("302a300506032b6570032100" + raw))
+          PY
+          openssl pkey -pubin -inform DER -in "$keydir/public.der" -out "$keydir/public.pem"
+          python3 scripts/prepare_agent_release.py \
+            --root "$RUNNER_TEMP/agent-set" --output "$RUNNER_TEMP/signed-agent-release" \
+            --version "v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA" \
+            --min-server "$GITHUB_RUN_NUMBER" --max-server "$GITHUB_RUN_NUMBER" \
+            --signing-key "$keydir/private.pem" --public-key "$keydir/public.pem"
+      - name: Publish verified draft, then make public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_RELEASE_DIR: ${{ runner.temp }}/signed-agent-release
+        run: python3 scripts/publish_agent_release.py
+ -fuzz '^FuzzParsePacket        env:
+          ALLMY_MEDIA_PERF: '1'
+        run: go test -mod=readonly ./internal/media -run '^TestSyntheticRelayPerformance$' -count=1 -v
+      - name: Static asset performance
+        run: go test -mod=readonly ./internal/core -run '^TestStaticRevalidation$' -count=1 -v
+      - name: Static binary
+        run: CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /tmp/allmy-remote ./cmd/server
+      - name: Browser acceptance
+        working-directory: web
+        env:
+          ALLMY_TEST_BINARY: /tmp/allmy-remote
+        run: |
+          npx --no-install playwright install --with-deps chromium webkit
+          npm test
+      - name: Publication contract tests
+        run: |
+          python3 -m unittest discover -s tests -p test_publication.py -v
+          python3 -m unittest discover -s tests -p test_agent_set.py -v
+          python3 -m unittest discover -s tests -p test_agent_release.py -v
+          python3 -m unittest discover -s tests -p test_agent_publication.py -v
+      - name: Updater state machine and Compose contract
+        run: |
+          python3 -m unittest discover -s tests -p test_updater.py -v
+          python3 tests/updater_compose_contract.py
+      - name: Container build
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg RELEASE_VERSION="0.2.0-preview.$GITHUB_RUN_NUMBER" \
+            --build-arg RELEASE_REVISION="$GITHUB_SHA" \
+            --build-arg RELEASE_SEQUENCE="$GITHUB_RUN_NUMBER" -t allmy-remote:ci .
+      - name: Container smoke test
+        run: |
+          set -eu
+          trap 'docker rm -f allmy-remote-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name allmy-remote-ci --read-only --tmpfs /data:rw,noexec,nosuid,size=16m,uid=65532,gid=65532,mode=0700 --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18080:8080 allmy-remote:ci
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health | grep -F '"status":"ok"'
+          curl --fail --silent --show-error http://127.0.0.1:18080/ready | grep -F '"status":"ready"'
+          curl --fail --silent --show-error http://127.0.0.1:18080/ | grep -F 'Development preview'
+          python3 scripts/verify_release.py allmy-remote:ci http://127.0.0.1:18080 allmy-remote-ci
+          curl --fail --silent --show-error http://127.0.0.1:18080/app.js > /tmp/allmy-web.js
+          test -s /tmp/allmy-web.js
+          docker stop -t 10 allmy-remote-ci
+          test "$(docker inspect -f '{{.State.ExitCode}}' allmy-remote-ci)" = 0
+      - name: Compose persistence acceptance
+        run: |
+          docker tag allmy-remote:ci allmy-remote:preview
+          python3 tests/preview_persistence.py
+      - name: Export tested server image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/server-image"
+          docker image inspect --format '{{.Id}}' allmy-remote:ci > "$RUNNER_TEMP/server-image/image-id.txt"
+          docker save -o "$RUNNER_TEMP/server-image/server.tar" allmy-remote:ci
+          cd "$RUNNER_TEMP/server-image"
+          sha256sum server.tar image-id.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+        with:
+          name: allmy-remote-tested-server
+          path: |
+            ${{ runner.temp }}/server-image/server.tar
+            ${{ runner.temp }}/server-image/image-id.txt
+            ${{ runner.temp }}/server-image/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  windows-agent:
+    name: Windows agent checks
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Agent tests
+        run: |
+          python tools/windows_icon.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent
+      - name: Capture encoding benchmark
+        run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
+      - name: Agent build
+        run: |
+          $version = "0.2.0-preview.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent.exe ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=readonly -trimpath -ldflags="-s -w -H=windowsgui -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote.exe ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\allmy-agent.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "v$version") { throw "Agent version mismatch" }
+          Write-Host "Agent version: $actual"
+          $checksums = @("allmy-agent.exe", "allmy-remote.exe") | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant()
+            "$hash  $_"
+          }
+          $checksums | Set-Content -Encoding ascii SHA256SUMS
+          @("version=v$version", "revision=$env:GITHUB_SHA", "platform=windows/amd64") | Set-Content -Encoding ascii BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-windows-x64-preview
+          path: |
+            allmy-agent.exe
+            allmy-remote.exe
+            SHA256SUMS
+            BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-agent:
+    name: Linux agent checks
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Build baseline bootstrap
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git build-essential libsecret-1-dev libgtk-3-dev libayatana-appindicator3-dev libpipewire-0.3-dev libxcb1-dev libxcb-randr0-dev pkg-config xvfb xauth
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Credential provisioning policy checks
+        run: |
+          bash -n deploy/credentials/provision-broker.sh
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 yes no)" = tpm
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 255 no no)" = host
+          test "$(bash deploy/credentials/provision-broker.sh --test-selection 249 no yes)" = legacy
+          if bash deploy/credentials/provision-broker.sh --test-selection 249 no no; then exit 1; fi
+          if bash deploy/credentials/provision-broker.sh --test-selection 246 no yes; then exit 1; fi
+      - name: Linux agent tests
+        run: |
+          go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture
+          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/telemetry ./internal/capture ./cmd/agent
+          ALLMY_LINUX_GUI_SMOKE=1 xvfb-run -a go test -mod=readonly -tags linuxdesktop ./cmd/agent -run '^TestLinuxDesktopSmoke$' -count=1
+      - name: Linux amd64 agent build
+        run: |
+          set -euo pipefail
+          # Container UID and runner workspace ownership can differ. Trust
+          # only this checkout, then verify the exact workflow revision.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git status --porcelain >/dev/null
+          version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
+          test "$(./allmy-agent --version)" = "v$version"
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote ./cmd/agent
+          test "$(./allmy-remote --version)" = "v$version"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w -X main.brokerVersion=$version" -o allmy-credential-broker ./cmd/credential-broker
+          test "$(./allmy-credential-broker --version)" = "v$version"
+          sha256sum allmy-agent allmy-remote allmy-credential-broker > SHA256SUMS
+          printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\n' "$version" "$GITHUB_SHA" > BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-linux-x64-preview
+          path: |
+            allmy-agent
+            allmy-remote
+            allmy-credential-broker
+            SHA256SUMS
+            BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+  agent-release-set:
+    name: Cross-platform agent release set
+    needs: [windows-agent, linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify all supported platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" > "$RUNNER_TEMP/agent-release.json"
+          cat "$RUNNER_TEMP/agent-release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-agent-release-manifest
+          path: ${{ runner.temp }}/agent-release.json
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-installer:
+    name: Linux installer and Noble compatibility package
+    needs: [linux-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Installer policy tests
+        run: |
+          python3 -m unittest discover -s tests -p test_linux_installer.py -v
+          bash -n deploy/linux/build-portal-backport.sh
+      - name: Noble build dependencies
+        run: |
+          set -euo pipefail
+          # Scope APT to the Ubuntu sources on this disposable hosted runner.
+          # Third-party runner repositories (e.g. Microsoft) are unnecessary
+          # for this build. Keep normal Ubuntu archive signature validation.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee /etc/apt/apt.conf.d/99-allmy-ci-ubuntu-only >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential devscripts equivs fakeroot quilt curl ca-certificates
+      - name: Assemble same-revision installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/linux-installer"
+          mkdir -p "$bundle"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$bundle"
+          cd "$bundle"
+          sha256sum --strict -c SHA256SUMS
+          grep -qx "revision=$GITHUB_SHA" BUILD-INFO
+          grep -qx "version=v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" BUILD-INFO
+          grep -qx 'platform=linux/amd64' BUILD-INFO
+          cd "$GITHUB_WORKSPACE"
+          bash deploy/linux/build-portal-backport.sh "$bundle"
+          cp deploy/credentials/provision-broker.sh deploy/credentials/allmy-remote-credential@.service deploy/credentials/allmy-remote-credential@.socket deploy/credentials/allmy-remote-credential-legacy.conf "$bundle/"
+          cp deploy/linux/install-linux.py deploy/linux/build-portal-backport.sh deploy/linux/com.allmy.Remote.desktop deploy/linux/allmy-remote-update@.service deploy/linux/allmy-remote-update@.socket "$bundle/"
+          cd "$bundle"
+          sha256sum -- * > INSTALL-SHA256SUMS
+          sha256sum --strict -c INSTALL-SHA256SUMS
+          sha256sum INSTALL-SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-remote-linux-installer
+          path: ${{ runner.temp }}/linux-installer/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-preview:
+    name: Publish verified GHCR preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [core, windows-agent, linux-agent, agent-release-set, linux-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    concurrency:
+      group: allmy-remote-ghcr-preview
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Load exact tested server image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tested-server"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-remote-tested-server --dir "$RUNNER_TEMP/tested-server"
+          cd "$RUNNER_TEMP/tested-server"
+          sha256sum -c SHA256SUMS
+          docker load -i server.tar
+          test "$(docker image inspect --format '{{.Id}}' allmy-remote:ci)" = "$(cat image-id.txt)"
+      - name: Publish verified image, discovery last
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_preview.py
+
+
+  publish-agent-release:
+    name: Publish signed agent release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
+    needs: [publish-preview, agent-release-set, linux-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: allmy-remote-agent-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Retrieve exact tested binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" >/dev/null
+      - name: Sign complete release with pinned key
+        env:
+          AGENT_UPDATE_SIGNING_KEY_PEM: ${{ secrets.AGENT_UPDATE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/agent-signing.XXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          test -n "$AGENT_UPDATE_SIGNING_KEY_PEM"
+          printf '%s\n' "$AGENT_UPDATE_SIGNING_KEY_PEM" > "$keydir/private.pem"
+          unset AGENT_UPDATE_SIGNING_KEY_PEM
+          python3 - "$keydir/public.der" <<'PY'
+          import pathlib, re, sys
+          raw = pathlib.Path("internal/agentupdate/trusted-key.hex").read_text(encoding="ascii").strip()
+          if not re.fullmatch(r"[0-9a-f]{64}", raw) or raw == "0" * 64:
+              raise SystemExit("Release public key not provisioned")
+          pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex("302a300506032b6570032100" + raw))
+          PY
+          openssl pkey -pubin -inform DER -in "$keydir/public.der" -out "$keydir/public.pem"
+          python3 scripts/prepare_agent_release.py \
+            --root "$RUNNER_TEMP/agent-set" --output "$RUNNER_TEMP/signed-agent-release" \
+            --version "v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA" \
+            --min-server "$GITHUB_RUN_NUMBER" --max-server "$GITHUB_RUN_NUMBER" \
+            --signing-key "$keydir/private.pem" --public-key "$keydir/public.pem"
+      - name: Publish verified draft, then make public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_RELEASE_DIR: ${{ runner.temp }}/signed-agent-release
+        run: python3 scripts/publish_agent_release.py
+ -fuzztime=5s -parallel=2
       - name: Synthetic media performance and recovery
         env:
           ALLMY_MEDIA_PERF: '1'
@@ -143,7 +839,7 @@ jobs:
         run: |
           python tools/windows_icon.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/capture ./cmd/agent
+          go test -mod=readonly ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent
       - name: Capture encoding benchmark
         run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
       - name: Agent build
@@ -204,7 +900,7 @@ jobs:
       - name: Linux agent tests
         run: |
           go vet -mod=readonly -tags linuxdesktop ./cmd/agent ./internal/capture
-          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/telemetry ./internal/capture ./cmd/agent
+          go test -mod=readonly -race -tags linuxdesktop ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/telemetry ./internal/capture ./cmd/agent
           ALLMY_LINUX_GUI_SMOKE=1 xvfb-run -a go test -mod=readonly -tags linuxdesktop ./cmd/agent -run '^TestLinuxDesktopSmoke$' -count=1
       - name: Linux amd64 agent build
         run: |

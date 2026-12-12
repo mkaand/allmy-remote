@@ -175,6 +175,11 @@ func VerifyPackage(r io.ReaderAt, size int64, p Package, platform string) error 
 		len(p.Binaries) != len(names) || size != p.Bytes || !validFile(p.File, MaxPackage) {
 		return errors.New("invalid package identity")
 	}
+	for _, name := range names {
+		if !validFile(p.Binaries[name], MaxBinary) {
+			return errors.New("invalid package member descriptor")
+		}
+	}
 	if err := verifyReader(io.NewSectionReader(r, 0, size), p.File, MaxPackage); err != nil {
 		return err
 	}

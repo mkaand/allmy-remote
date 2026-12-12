@@ -39,7 +39,6 @@ const (
 	idLight   = 109
 	idAuto    = 110
 	idDark    = 111
-	idPreview = 112
 )
 
 const idStopView = 113
@@ -100,7 +99,6 @@ type nativeUI struct {
 	mu                         sync.Mutex
 	event                      uiEvent
 	appearance                 appearanceUI
-	previewButton              uintptr
 	preview                    *localPreview
 	remoteOffer                *remoteUIOffer
 	remotePrompt               bool
@@ -181,7 +179,6 @@ func (u *nativeUI) build() error {
 	u.pair = u.control("BUTTON", "Pair device", button, 36, 320, 424, 42, idPair)
 	u.connect = u.control("BUTTON", "Connect", button, 36, 264, 424, 42, idConnect)
 	u.stop = u.control("BUTTON", "Disconnect", button, 36, 264, 424, 42, idStop)
-	u.previewButton = u.control("BUTTON", "Diagnostics", button, 22, 370, 452, 36, idPreview)
 	p.preferences = u.control("STATIC", "Preferences", 0, 22, 370, 452, 25, 0)
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
@@ -192,7 +189,7 @@ func (u *nativeUI) build() error {
 	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 557, 220, 36, idUnpair)
 	u.exit = u.control("BUTTON", "Exit", button, 254, 557, 220, 36, idExit)
 	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 605, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, u.previewButton, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -276,7 +273,6 @@ func (u *nativeUI) refresh() {
 	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
-	enable(u.previewButton, !u.exiting && u.preview == nil)
 	u.repaint()
 }
 
@@ -388,8 +384,6 @@ func (u *nativeUI) command(id int) {
 	switch id {
 	case idOpen:
 		show(u.hwnd, true)
-	case idPreview:
-		u.diagnostics()
 	case idStopView:
 		if u.remoteViewing() {
 			u.stopPreview()
@@ -465,7 +459,6 @@ func (u *nativeUI) menu() {
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
 	appendItem(idStopView, "Stop remote view", !u.remoteViewing())
-	appendItem(idPreview, "Diagnostics", u.preview != nil || u.exiting)
 	appendItem(idExit, "Exit", false)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
@@ -668,22 +661,3 @@ func runGUI(auto bool) error {
 	}
 }
 
-func (u *nativeUI) diagnostics() {
-	if u.preview != nil || u.exiting || u.remotePrompt {
-		return
-	}
-	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
-	if menu == 0 {
-		return
-	}
-	defer user32.NewProc("DestroyMenu").Call(menu)
-	user32.NewProc("AppendMenuW").Call(menu, 0, 1, uintptr(unsafe.Pointer(wide("Open Local Preview"))))
-	var p point
-	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
-	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
-	id, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, 0x102, uintptr(p.X), uintptr(p.Y), 0, u.hwnd, 0)
-	user32.NewProc("PostMessageW").Call(u.hwnd, 0, 0, 0)
-	if id == 1 {
-		u.openPreview()
-	}
-}

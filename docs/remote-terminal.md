@@ -152,3 +152,8 @@ and terminal records for a device. Full cross-feature draining exclusion must
 still be enforced by the native agent. No production startup/config flag
 constructs the coordinator yet. Agent opt-in, native execution and UI remain
 pending.
+
+Isolated TLS acceptance tests cover disabled routes, old-control denial,
+operator cookie and Origin checks, purpose-specific offers and control keys,
+exclusive live records, one-use viewer ticket delivery and cancellation on
+login replacement. Native client and UI integration are not included yet.

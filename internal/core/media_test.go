@@ -28,6 +28,11 @@ type mediaFixture struct {
 
 func newMediaFixture(t *testing.T) *mediaFixture {
 	t.Helper()
+	return newInteractiveFixture(t, false)
+}
+
+func newInteractiveFixture(t *testing.T, withTerminal bool) *mediaFixture {
+	t.Helper()
 	s, _ := testStore(t)
 	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
 		t.Fatal(err)
@@ -36,6 +41,9 @@ func newMediaFixture(t *testing.T) *mediaFixture {
 	a := NewAuth(s, "https://"+server.Listener.Addr().String())
 	if !enableIsolatedMedia(a) {
 		t.Fatal("isolated media not enabled")
+	}
+	if withTerminal && !enableIsolatedTerminal(a) {
+		t.Fatal("isolated terminal not enabled")
 	}
 	server.Config.Handler = Handler(func() bool { return true }, a)
 	server.StartTLS()

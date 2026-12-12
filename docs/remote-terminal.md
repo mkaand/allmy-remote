@@ -123,3 +123,19 @@ parent stdio from being duplicated into the ConPTY child (Microsoft Terminal
 issue #11276 / discussion #15814). CI #181 showed a PowerShell prompt in the
 runner log rather than the expected terminal output. The existing interactive
 output assertion remains mandatory; no test is skipped to mask this failure.
+
+### Isolated terminal hub and duplex relay
+
+A separate terminal Hub owns its own instance of the reviewed session manager,
+with role-bound single-use tickets, per-device admission and a four-pair
+capacity including draining sessions. Desktop IDs, tickets and subprotocols
+are rejected. The relay forwards browser Ready then agent Ready, with a
+15-second handshake deadline, and preserves ordered ciphertext in both
+directions without dropping bytes or keeping a queue. Each direction uses
+one maximum-size packet buffer; writes and fragmented reads have five-second
+deadlines and WebSocket ping checks liveness. Exit or any worker failure
+cancels the pair, closes both sockets and releases capacity. Tests use local
+synthetic WebSocket peers, not real shell execution. HTTP authentication,
+current local capability/opt-in, cross-feature session exclusion, endpoint
+shell execution and update deferral still require integration. No server route
+is registered in this increment.

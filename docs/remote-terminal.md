@@ -202,3 +202,18 @@ monitor (one-second check), independent of ScreenCast, PipeWire and restore
 tokens. The indicator and update deferral remain until PTY cleanup. The
 initial locked-session restriction, physical GTK/tray behavior and real
 end-to-end lifecycle require acceptance before production enablement.
+
+### Browser foundation and presentation (development only)
+
+TerminalChrome uses the authenticated platform label: PowerShell · device name
+or Linux Terminal (Bash) · device name. The existing resolved Dashboard theme
+(Light, Dark, System) drives the shell palette and panel, without reconnecting.
+Remote output cannot set this heading. TerminalCrypto implements the exact
+Go wire protocol with independent directional WebCrypto keys, strict sequence
+and authenticated Ready. TerminalSession provides bounded serialized input and
+output, one-use attachment, no reconnect/storage/logging and local cleanup.
+Independent Node crypto fixtures exercise both directions and adversarial
+packets. The renderer and Dashboard button are not wired yet. An xterm.js
+version and its style injection behavior under the existing strict CSP must
+be verified before adding the locked dependency; do not relax global CSP or
+use a CDN. Production enablement remains separate.

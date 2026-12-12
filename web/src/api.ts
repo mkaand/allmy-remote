@@ -9,6 +9,7 @@ export type Device = {
   internal_ip_available?: boolean;
   external_ip_available?: boolean;
   media_available?: boolean;
+  terminal_available?: boolean;
   thumbnail_at?: number;
 };
 
@@ -49,6 +50,9 @@ export const api = {
     return await response.json() as {thumbnail_at: number};
   },
   mediaStop: (session: string) => request<{status: string}>("/media/stop", "POST", {session}, AbortSignal.timeout(3000)),
+  terminalRequest: (device: string, signal: AbortSignal) => request<{session: string; session_secret: string}>("/terminal/request", "POST", {device}, signal),
+  terminalStatus: (session: string, signal: AbortSignal) => request<{state: string; ticket?: string}>("/terminal/status", "POST", {session}, signal),
+  terminalStop: (session: string) => request<{status: string}>("/terminal/stop", "POST", {session}, AbortSignal.timeout(3000)),
   session: (signal?: AbortSignal) => request<{status: string}>("/session", "GET", undefined, signal),
   login: (password: string) => request<{status: string}>("/session/login", "POST", {username: "admin", password}),
   logout: () => request<{status: string}>("/session/logout", "POST"),

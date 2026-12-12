@@ -68,7 +68,7 @@ func TestSignedManifestAndPackage(t *testing.T) {
 	lin, lp := fixture(t, "linux/amd64")
 	m := Manifest{
 		Schema: 1, Version: "v0.2.0-preview.156.1",
-		Revision: "6b1b018ce2d3de7b9c75c75b538bf7194a615e81",
+		Revision:  "6b1b018ce2d3de7b9c75c75b538bf7194a615e81",
 		MinServer: 155, MaxServer: 156,
 		Platforms: map[string]Package{"windows/amd64": wp, "linux/amd64": lp},
 	}

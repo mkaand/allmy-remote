@@ -660,4 +660,3 @@ func runGUI(auto bool) error {
 		}
 	}
 }
-

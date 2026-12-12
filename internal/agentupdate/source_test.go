@@ -26,7 +26,7 @@ func TestPublicReleaseDiscovery(t *testing.T) {
 	lin, lp := fixture(t, "linux/amd64")
 	m := Manifest{
 		Schema: 1, Version: "v0.2.0-preview.156.1",
-		Revision: "1111111111111111111111111111111111111111",
+		Revision:  "1111111111111111111111111111111111111111",
 		MinServer: 155, MaxServer: 156,
 		Platforms: map[string]Package{"windows/amd64": wp, "linux/amd64": lp},
 	}

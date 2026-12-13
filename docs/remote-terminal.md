@@ -663,3 +663,26 @@ is intended for the existing desktop/terminal mutual exclusion and
 Auto Update idle gate; the actual UI-thread wiring and authenticated
 IPC boundary remain required. No new persistence or restart policy
 is introduced.
+
+### Bounded local IPC protocol and native peer checks
+
+The private fixed-size local protocol carries only availability, indicator
+acknowledgment, Stop and correlated reservation status. It accepts no
+terminal input, arbitrary path, credential or executable. Every request
+must advance its connection sequence exactly once; invalid messages,
+deadline expiration and transport loss withdraw the local lease. Stop
+cannot be reversed on that connection. Unconfirmed cleanup keeps its
+generation even if a subsequent local Close succeeds, allowing explicit
+trusted termination recovery.
+
+Linux checks actual Unix socket SO_PEERCRED and returns a live pidfd for
+the expected local peer. The launcher still needs to establish and pin
+the intended process identity (including executable and PID lifetime);
+opening a pidfd after SO_PEERCRED alone is not sufficient against PID
+reuse. Windows checks named-pipe peer PID against a launcher-held process
+handle, session, SID, token elevation and liveness. Protected endpoint
+creation/ACLs and executable binding remain prerequisites. Windows tests
+exercise invalid handles; a real named-pipe positive identity test is
+still required. The stream tests use in-memory pipes, not a production
+listener. Neither platform has a registered native IPC endpoint, UI
+thread integration, or active service/task from this increment.

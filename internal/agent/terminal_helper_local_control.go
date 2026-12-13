@@ -164,7 +164,12 @@ func (c *HelperLocalControl) begin(ctx context.Context) (func(error), error) {
 				c.stopLocked()
 				return
 			}
-			c.active = nil
+			// Transport loss remains unconfirmed at the UI boundary.
+			// Keep the exact generation recoverable even if local Close
+			// subsequently succeeds.
+			if !c.failed {
+				c.active = nil
+			}
 		})
 	}, nil
 }

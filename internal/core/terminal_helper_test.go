@@ -1,0 +1,126 @@
+package core
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/mkaand/allmy-remote/internal/agent"
+)
+
+func newHelperFixture(t *testing.T) *mediaFixture {
+	t.Helper()
+	s, _ := testStore(t)
+	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	a := NewAuth(s, "https://"+server.Listener.Addr().String())
+	if !enableIsolatedTerminal(a) {
+		t.Fatal("isolated terminal not enabled")
+	}
+	h := newIsolatedHelperEnrollment(a.devices.terminal)
+	if h == nil {
+		t.Fatal("isolated helper enrollment unavailable")
+	}
+	mux := http.NewServeMux()
+	h.register(mux)
+	mux.Handle("/", Handler(func() bool { return true }, a))
+	server.Config.Handler = mux
+	server.StartTLS()
+	f := &mediaFixture{a: a, server: server}
+	t.Cleanup(func() {
+		a.devices.Close()
+		server.Close()
+	})
+	f.login(t)
+	var grant struct {
+		Grant string `json:"grant"`
+	}
+	f.post(t, "/api/v1/enrollment/grants", map[string]string{"name": "Synthetic Helper"}, 201, &grant)
+	var err error
+	f.state, err = agent.Enroll(context.Background(), server.URL, grant.Grant, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestTerminalHelperEnrollmentIsolatedTLS(t *testing.T) {
+	f := newHelperFixture(t)
+	ctx := context.Background()
+	input := map[string]string{"device": f.state.ID}
+	const grantPath = "/api/v1/terminal/helper/grant"
+	const enrollPath = "/api/v1/terminal/helper/enroll"
+	const verifyPath = "/api/v1/terminal/helper/verify"
+	const revokePath = "/api/v1/terminal/helper/revoke"
+	f.postWith(t, grantPath, input, 403, nil, nil, "", f.state.Credential, "")
+	f.postWith(t, grantPath, input, 403, nil, f.cookie, "https://wrong.example", "", "")
+	var result struct {
+		Grant string `json:"grant"`
+	}
+	f.post(t, grantPath, input, 201, &result)
+	f.post(t, grantPath, input, 409, nil)
+	f.postWith(t, enrollPath, map[string]string{"grant": result.Grant, "platform": "linux"}, 403, nil, nil, "", "", "")
+	f.postWith(t, enrollPath, map[string]string{"grant": result.Grant, "platform": "windows"}, 403, nil, f.cookie, f.server.URL, "", "")
+	helper, err := agent.EnrollTerminalHelper(ctx, f.server.URL, result.Grant, "windows", f.server.Client())
+	if err != nil || helper.Device != f.state.ID || !helper.Valid() {
+		t.Fatal("independent helper enrollment failed")
+	}
+	if err := helper.Verify(ctx, f.server.Client()); err != nil {
+		t.Fatal("helper authentication failed")
+	}
+	if _, err := agent.EnrollTerminalHelper(ctx, f.server.URL, result.Grant, "windows", f.server.Client()); err == nil {
+		t.Fatal("one-use grant replay accepted")
+	}
+	f.post(t, grantPath, input, 409, nil)
+	f.postWith(t, verifyPath, input, 403, nil, nil, "", f.state.Credential, "")
+	f.postWith(t, verifyPath, input, 403, nil, f.cookie, f.server.URL, helper.Credential, "")
+	f.postWith(t, "/api/v1/terminal/helper/revoke", input, 403, nil, nil, "", helper.Credential, "")
+	f.post(t, revokePath, input, 200, nil)
+	if err := helper.Verify(ctx, f.server.Client()); err == nil {
+		t.Fatal("revoked helper authenticated")
+	}
+	f.post(t, grantPath, input, 201, &result)
+	helper, err = agent.EnrollTerminalHelper(ctx, f.server.URL, result.Grant, "windows", f.server.Client())
+	if err != nil {
+		t.Fatal("explicit re-enrollment failed")
+	}
+	f.post(t, "/api/v1/devices/"+f.state.ID+"/revoke", struct{}{}, 200, nil)
+	if err := helper.Verify(ctx, f.server.Client()); err == nil {
+		t.Fatal("revoked device helper authenticated")
+	}
+	f.post(t, grantPath, input, 409, nil)
+}
+
+func TestTerminalHelperGrantLoginAndExpiry(t *testing.T) {
+	f := newHelperFixture(t)
+	var result struct {
+		Grant string `json:"grant"`
+	}
+	input := map[string]string{"device": f.state.ID}
+	f.post(t, "/api/v1/terminal/helper/grant", input, 201, &result)
+	f.login(t)
+	if _, err := agent.EnrollTerminalHelper(context.Background(), f.server.URL, result.Grant, "windows", f.server.Client()); err == nil {
+		t.Fatal("grant survived operator login replacement")
+	}
+	f.post(t, "/api/v1/terminal/helper/grant", input, 201, &result)
+	d := f.a.devices
+	d.mu.Lock()
+	now := d.now().Add(grantTTL + time.Second)
+	d.now = func() time.Time { return now }
+	d.mu.Unlock()
+	if _, err := agent.EnrollTerminalHelper(context.Background(), f.server.URL, result.Grant, "windows", f.server.Client()); err == nil {
+		t.Fatal("expired grant accepted")
+	}
+}
+
+func TestTerminalHelperRoutesNotRegistered(t *testing.T) {
+	f := newInteractiveFixture(t, true)
+	f.post(t, "/api/v1/terminal/helper/grant", map[string]string{"device": f.state.ID}, 404, nil)
+	f.post(t, "/api/v1/terminal/helper/enroll", struct{}{}, 404, nil)
+	f.post(t, "/api/v1/terminal/helper/verify", struct{}{}, 404, nil)
+	f.post(t, "/api/v1/terminal/helper/revoke", struct{}{}, 404, nil)
+}

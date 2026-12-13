@@ -379,3 +379,25 @@ an elevated session by itself. Enrollment, helper transport, OS-protected
 installation, update contract and revocation must be implemented and tested
 before enabling the elevated mode. No privileged transport or service is
 registered in this increment.
+
+### Isolated privileged helper enrollment transport
+
+The prototype exercises separate one-use operator-issued helper grants and
+helper credentials over actual loopback TLS. Grant and credential prefixes
+are intentionally incompatible with ordinary agent tokens. The grant binds
+the existing non-revoked native device, platform, issuing operator login,
+and expiry. The helper exchanges it without browser cookies, receives its
+own credential, and verifies that identity independently. Revoke and
+device revocation reject subsequent authentication. No elevated offers,
+keys, terminal launch, local IPC or production route is available.
+
+This prototype uses bounded volatile hashed credentials and pending grants
+only. The normal Handler never registers these routes, even with terminal
+enabled. A durable credential table would require a reviewed schema change
+from 5, explicit offline migration and updater compatibility; it is not
+performed here. The existing signed agent manifest also has an exact binary
+set, so privileged helper installation and upgrade require a versioned
+publication/installer contract. Local administrator consent and OS-protected
+credential storage must precede enabling this transport; possession of a
+grant is not proof of an elevated process. Separate helper control
+generation, session admission and the native endpoint remain to implement.

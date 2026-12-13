@@ -138,3 +138,12 @@ func TestLinuxPTYStopChildProcess(t *testing.T) {
 		t.Fatalf("terminal child still alive after Stop: %v", err)
 	}
 }
+
+func TestLinuxPTYShutdownUnderBackpressure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("ordinary-user PTY integration cannot run as root")
+	}
+	testPTYShutdownUnderBackpressure(t, func(ctx context.Context) (pressurePTY, error) {
+		return StartLinuxPTY(ctx, 80, 24)
+	}, "printf 'allmy-%s\\n' pressure; for ((i=0;i<512;i++)); do printf '%4096s\\n' x; done; sleep 30\r")
+}

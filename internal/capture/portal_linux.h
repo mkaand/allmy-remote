@@ -309,15 +309,24 @@ static int am_login_at(am_portal *p, const gchar *path) {
     return result;
 }
 
-// Keep the originally selected session pinned for the entire capture.
+// Capture never permits a locked login. Terminal has a separate, explicit
+// policy permitting the same active local login while it is locked.
+static gboolean am_login_permitted(int classification, gboolean allow_locked) {
+    return classification == 2 || (allow_locked && classification == 1);
+}
+
 static gboolean am_login_ok(am_portal *p) {
-    return am_login_at(p, p->login_session) == 2;
+    return am_login_permitted(am_login_at(p, p->login_session), FALSE);
+}
+
+static gboolean am_terminal_login_ok(am_portal *p) {
+    return am_login_permitted(am_login_at(p, p->login_session), TRUE);
 }
 
 // GNOME may launch a GUI under the user service manager rather than a
 // login session scope. Only when neither PID nor inherited session ID
 // identifies a session, discover one unambiguous active local graphical login.
-static gboolean am_discover_login(am_portal *p) {
+static gboolean am_discover_login(am_portal *p, gboolean allow_locked) {
     GVariant *reply = g_dbus_connection_call_sync(p->system, AM_LOGIN,
         "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
         "ListSessions", NULL, G_VARIANT_TYPE("(a(susso))"),
@@ -340,7 +349,7 @@ static gboolean am_discover_login(am_portal *p) {
         int classification = am_login_at(p, path);
         if (classification < 0) { valid = FALSE; break; }
         if (classification > 0) {
-            if (++candidates != 1 || classification != 2 || !*seat) {
+            if (++candidates != 1 || !am_login_permitted(classification, allow_locked) || !*seat) {
                 valid = FALSE;
                 break;
             }
@@ -348,14 +357,14 @@ static gboolean am_discover_login(am_portal *p) {
         }
     }
     g_variant_unref(sessions);
-    if (!valid || candidates != 1 || !am_login_ok(p)) {
+    if (!valid || candidates != 1 || !am_login_permitted(am_login_at(p, p->login_session), allow_locked)) {
         g_clear_pointer(&p->login_session, g_free);
         return FALSE;
     }
     return TRUE;
 }
 
-static gboolean am_open_login(am_portal *p) {
+static gboolean am_open_login_policy(am_portal *p, gboolean allow_locked) {
     p->diagnostic = "no eligible local graphical session";
     if (!getuid()) return FALSE;
     p->system = g_bus_get_sync(G_BUS_TYPE_SYSTEM, p->cancel, NULL);
@@ -373,12 +382,20 @@ static gboolean am_open_login(am_portal *p) {
             G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, p->cancel, NULL);
         if (!reply) return FALSE; // never substitute an explicit invalid session
     }
-    if (!reply) return am_discover_login(p);
+    if (!reply) return am_discover_login(p, allow_locked);
     const gchar *path;
     g_variant_get(reply, "(&o)", &path);
     p->login_session = g_strdup(path);
     g_variant_unref(reply);
-    return am_login_ok(p);
+    return am_login_permitted(am_login_at(p, p->login_session), allow_locked);
+}
+
+static gboolean am_open_login(am_portal *p) {
+    return am_open_login_policy(p, FALSE);
+}
+
+static gboolean am_open_terminal_login(am_portal *p) {
+    return am_open_login_policy(p, TRUE);
 }
 
 // Exercise the exact native session predicate without a live login bus.

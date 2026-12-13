@@ -57,13 +57,19 @@ type localPreview struct {
 	ws              string
 }
 
-// Only the active physical console and its ordinary input desktop are allowed.
-// Never switch desktops or request access beyond the read-only name query.
-func localDesktop() bool {
+// The terminal may use the logged-in active physical console even while
+// its input desktop is locked. Desktop capture keeps its stricter gate.
+func localConsoleSession() bool {
 	var session uint32
 	ok, _, _ := kernel32.NewProc("ProcessIdToSessionId").Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&session)))
 	active, _, _ := kernel32.NewProc("WTSGetActiveConsoleSessionId").Call()
-	if ok == 0 || session == 0 || active != uintptr(session) {
+	return ok != 0 && session != 0 && active == uintptr(session)
+}
+
+// Only the active physical console and its ordinary input desktop are allowed.
+// Never switch desktops or request access beyond the read-only name query.
+func localDesktop() bool {
+	if !localConsoleSession() {
 		return false
 	}
 	desktop, _, _ := user32.NewProc("OpenInputDesktop").Call(0, 0, 0x0001)
@@ -73,7 +79,7 @@ func localDesktop() bool {
 	defer user32.NewProc("CloseDesktop").Call(desktop)
 	var name [64]uint16
 	var needed uint32
-	ok, _, _ = user32.NewProc("GetUserObjectInformationW").Call(desktop, 2, uintptr(unsafe.Pointer(&name[0])), unsafe.Sizeof(name), uintptr(unsafe.Pointer(&needed)))
+	ok, _, _ := user32.NewProc("GetUserObjectInformationW").Call(desktop, 2, uintptr(unsafe.Pointer(&name[0])), unsafe.Sizeof(name), uintptr(unsafe.Pointer(&needed)))
 	return ok != 0 && needed > 0 && needed <= uint32(unsafe.Sizeof(name)) && strings.EqualFold(windows.UTF16ToString(name[:]), "Default")
 }
 

@@ -298,6 +298,14 @@ func nativeLoginClassify(expected, uid uint32, active, locked, remote int, kind 
 	return int(C.am_test_login(C.guint32(expected), C.guint32(uid), C.int(active), C.int(locked), C.int(remote), raw))
 }
 
+func nativeLoginPermitted(classification int, allowLocked bool) bool {
+	var allow C.gboolean
+	if allowLocked {
+		allow = 1
+	}
+	return C.am_login_permitted(C.int(classification), allow) != 0
+}
+
 func nativeGNOMEGate(shell, active int) int {
 	return int(C.am_gnome_gate(C.int(shell), C.int(active)))
 }
@@ -310,10 +318,9 @@ func nativePortalBackendLost(name, oldOwner, newOwner string) bool {
 	return C.am_backend_lost(n, o, v) != 0
 }
 
-// WatchLocalLogin pins the eligible local graphical login using logind only.
-// It never opens the ScreenCast portal, reads pixels or requests permission.
-// Report the initial result once, then return on lock, login loss or context
-// cancellation. The caller owns the terminal permission and session context.
+// WatchLocalLogin pins the eligible active local graphical login using logind
+// only. The approved terminal policy permits lock, but not login loss or
+// an inactive/remote login. It never opens ScreenCast or requests permission.
 func WatchLocalLogin(ctx context.Context, initial chan<- bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -337,7 +344,7 @@ func WatchLocalLogin(ctx context.Context, initial chan<- bool) {
 		close(done)
 		<-cancelled
 	}()
-	ok := ctx.Err() == nil && C.am_open_login(p) != 0
+	ok := ctx.Err() == nil && C.am_open_terminal_login(p) != 0
 	initial <- ok
 	if !ok {
 		return
@@ -349,7 +356,7 @@ func WatchLocalLogin(ctx context.Context, initial chan<- bool) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if C.am_login_ok(p) == 0 {
+			if C.am_terminal_login_ok(p) == 0 {
 				return
 			}
 		}

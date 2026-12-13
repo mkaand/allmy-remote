@@ -138,3 +138,9 @@ func TestWindowsPTYStopChildProcess(t *testing.T) {
 		t.Fatalf("terminal child still alive after Stop: %v", err)
 	}
 }
+
+func TestWindowsPTYShutdownUnderBackpressure(t *testing.T) {
+	testPTYShutdownUnderBackpressure(t, func(ctx context.Context) (pressurePTY, error) {
+		return startWindowsPTY(ctx, 80, 24)
+	}, "Write-Output ('allmy-'+'pressure'); for ($i=0; $i -lt 512; $i++) { [Console]::WriteLine(('x' * 4096)) }; Start-Sleep -Seconds 30\r")
+}

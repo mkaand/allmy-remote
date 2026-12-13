@@ -286,3 +286,51 @@ mutual encrypted Ready, input/output and resize, device revocation and worker
 cleanup. The PTY in this fixture is a deterministic pipe substitute. Native
 PTY adapters have separate OS-specific tests; physical device, production
 proxy, unattended update and lock-policy acceptance are not implied.
+
+## OP-85G: Owner-approved extended scope (13 December 2026)
+
+This section supersedes the earlier proposed ordinary-user-only and
+unlocked-only policy. Development remains disabled by default on the server.
+The owner approved separate standard and elevated terminal modes for personal
+device administration. An active logged-in local console may be locked;
+monitor power, HDMI and ScreenCast permission are not terminal gates. Logout,
+inactive or ambiguous login, local Stop, opt-out, unpair, and control loss
+still deny or end terminal access. Desktop capture keeps its existing stricter
+login and lock checks. Physical validation remains pending.
+
+### Elevated terminal implementation contract (not yet implemented)
+
+- Keep the ordinary GUI and network-facing agent unelevated. Separate
+  enrollment-scoped Elevated Terminal opt-in, default OFF, subordinate to
+  Remote Terminal. Explicit one-time local Administrator/root authorization.
+  A normal-user setting alone must never confer elevated access.
+- The elevated mode is an explicitly selected capability and session purpose.
+  Bind the selected mode to request, offer, approval, role tickets and proof;
+  unknown or inconsistent modes fail closed. A legacy agent must never be
+  presented as elevated. No silent fallback from elevated to standard or
+  vice versa. Trusted UI heading states the actual mode.
+- Use a dedicated, protected native helper, not the existing user-writable
+  agent binary with administrator execution. Windows helper identity must be
+  the authorized administrator, not an implicit SYSTEM shell. Linux helper
+  must be separate from the existing credential and update brokers. No new
+  network listener, credential storage or arbitrary executable/path/argument
+  selection. Only the fixed PowerShell or Bash adapter for an authorized
+  session. Helper IPC authentication, ownership, local opt-out, session
+  authorization, cleanup and signed update compatibility are release gates.
+- A same-user agent IPC caller is not automatically trusted with root or
+  Administrator authority: explicitly assess same-user compromise and the
+  local privilege boundary before choosing the final helper authorization
+  design. Do not reuse the normal user's writable opt-in as a privileged
+  authorization record. No blanket passwordless sudo or user-writable
+  elevated task executable.
+- Preserve local indicator/Stop, mutually exclusive interactive workers and
+  updater exclusion until native cleanup. No persistent command/output log.
+  No new production deployment configuration until separately approved.
+- Tests: wrong mode/ticket/proof, stale enrollment, local authorization OFF,
+  helper integrity/IPC, unauthorized local caller, lock vs logout, process
+  cleanup, update deferral, Windows and Linux real-device acceptance.
+
+The first combined increment changes only the ordinary-user terminal login
+gate, adds native shutdown pressure regression tests and makes CI test names
+visible. Elevated helper, privileged authorization, mode negotiation and UI
+are not implemented by this increment.

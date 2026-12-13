@@ -70,7 +70,7 @@ func (u *nativeUI) handleTerminalOffer(control context.Context, request agent.Te
 		return
 	case state := <-offer.ready:
 		_ = request.Run(ctx, func() bool {
-			return ctx.Err() == nil && loadWindowsTerminal(state) && localDesktop()
+			return ctx.Err() == nil && loadWindowsTerminal(state) && localConsoleSession()
 		}, func(ctx context.Context, columns, rows uint16) (agent.TerminalProcess, error) {
 			return terminal.StartWindowsPTY(ctx, columns, rows)
 		})
@@ -86,7 +86,7 @@ func (u *nativeUI) dispatchTerminalOffer() {
 	}
 	if offer.ctx.Err() != nil || u.exiting || u.terminalReconnect || !u.busy || u.cancel == nil ||
 		!u.state.Valid() || !u.terminalEnabled || !loadWindowsTerminal(u.state) || u.preview != nil ||
-		!localDesktop() || !u.tray || u.remoteIcon == 0 {
+		!localConsoleSession() || !u.tray || u.remoteIcon == 0 {
 		offer.cancel()
 		return
 	}

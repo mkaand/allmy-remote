@@ -71,6 +71,17 @@ func TestPortalLoginEligibility(t *testing.T) {
 	}
 }
 
+func TestTerminalLockPolicy(t *testing.T) {
+	for _, classification := range []int{-1, 0, 1, 2} {
+		if got := nativeLoginPermitted(classification, false); got != (classification == 2) {
+			t.Fatalf("capture policy changed for classification %d", classification)
+		}
+		if got := nativeLoginPermitted(classification, true); got != (classification == 1 || classification == 2) {
+			t.Fatalf("terminal policy mismatch for classification %d", classification)
+		}
+	}
+}
+
 func TestPersistentPortalRejectsInvalidState(t *testing.T) {
 	save := func(context.Context, string) error { return nil }
 	take := func(context.Context) (string, bool, error) { return "", true, nil }

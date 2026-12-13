@@ -621,3 +621,29 @@ TPM sealing candidate requires physical verification; OP-86 remains
 separate and the existing broker's policy is unchanged. Re-enabling
 after revocation and recovery of interrupted provisioning still need
 an explicitly reviewed transaction.
+
+### Native isolated lifecycle integration
+
+The actual Windows Administrator and Linux root PTY adapters are now
+connected to a separate native isolated runtime entry with the protected
+local authorization snapshot. Public origins are still rejected. There is
+no executable/service invocation of this entry. The trusted local launcher
+must supply a concurrent-safe availability predicate covering standard
+consent and a live local GUI, plus a synchronous active-indicator/Stop
+hook before any process starts. The native Close result is reported exactly
+once; a failed cleanup is never reported as success. Linux's same-session
+PTY cleanup does not guarantee containment of deliberately detached root
+descendants, so this callback is not proof of complete OS containment.
+
+Slow protected credential and active-login checks run in one sampler at
+500ms intervals rather than per packet. Data-path checks use a snapshot
+with a maximum age of four seconds; denial or staleness latches for the
+runtime and cancels it. Local GUI Stop/withdrawal is checked independently
+by the existing 250ms permission watchers and before data I/O. Native
+shell closure precedes sampler join; an in-flight Windows OS account
+query can delay final sampler return and must be physically verified.
+No native runtime activation, new background service or publication is
+authorized. Tests cover gate staleness/withdrawal, indicator-before-start,
+cleanup result propagation and missing permissions. Real local UI IPC,
+privileged service/task provisioning, root containment, re-enablement and
+production proxy/schema integration remain gates.

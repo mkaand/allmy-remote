@@ -20,9 +20,9 @@ import (
 
 // RunIsolatedTerminalHelper is a loopback TLS integration primitive. It is
 // intentionally unavailable for public origins and has no production caller.
-// The injected process is synthetic in integration tests. A real privileged
-// executable must independently establish its protected local consent,
-// identity, environment and credential storage before any production wiring.
+// Integration tests inject a synthetic process. The separate native
+// adapter additionally requires protected consent and local UI hooks.
+// No production executable entry point calls this function.
 // One control connection owns one worker; cancellation joins native cleanup.
 func RunIsolatedTerminalHelper(parent context.Context, state TerminalHelperState, base *http.Client, allowed func() bool, start TerminalStarter, online func()) error {
 	if !state.Valid() || !media.IsolatedOrigin(state.Origin) || base == nil ||

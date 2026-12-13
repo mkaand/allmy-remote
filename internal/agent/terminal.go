@@ -62,8 +62,8 @@ func runTerminal(parent context.Context, conn *websocket.Conn, session string, s
 	return runTerminalMode(parent, conn, session, secret, terminal.ModeStandard, allowed, start)
 }
 
-// The elevated mode is an isolated endpoint primitive, not a network entry
-// point. Only a future independently authorized privileged helper may use it.
+// The elevated mode is an isolated endpoint primitive, not a public network
+// entry point. The native helper must independently authorize its use.
 // The ordinary agent always calls runTerminal with standard mode.
 func runTerminalMode(parent context.Context, conn *websocket.Conn, session string, secret []byte, mode terminal.Mode, allowed func() bool, start TerminalStarter) error {
 	ctx, cancel := context.WithCancel(parent)

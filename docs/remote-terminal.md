@@ -647,3 +647,19 @@ authorized. Tests cover gate staleness/withdrawal, indicator-before-start,
 cleanup result propagation and missing permissions. Real local UI IPC,
 privileged service/task provisioning, root containment, re-enablement and
 production proxy/schema integration remain gates.
+
+### Local GUI reservation and cleanup contract
+
+The common native helper local control coordinator is default-off and
+requires a generation-specific GUI indicator acknowledgment before
+launch. Stop, disconnect and transport loss withdraw availability;
+a draining reservation remains busy until native cleanup completes.
+Unconfirmed loss or failed cleanup remains failed/busy until the
+trusted launcher independently confirms termination for that exact
+generation. Stale acknowledgments and overlapping reservations are
+rejected. The coordinator is in-memory only and has no OS IPC listener,
+service/task registration or ordinary GUI caller yet. Its Busy predicate
+is intended for the existing desktop/terminal mutual exclusion and
+Auto Update idle gate; the actual UI-thread wiring and authenticated
+IPC boundary remain required. No new persistence or restart policy
+is introduced.

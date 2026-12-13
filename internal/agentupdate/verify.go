@@ -26,6 +26,7 @@ const (
 
 var (
 	previewPattern  = regexp.MustCompile("^v?0[.]2[.]0-preview[.]([1-9][0-9]*)[.]([1-9][0-9]*)$")
+	stablePattern   = regexp.MustCompile("^v?0[.]2[.]([1-9][0-9]*)$")
 	revisionPattern = regexp.MustCompile("^[0-9a-f]{40}$")
 	digestPattern   = regexp.MustCompile("^[0-9a-f]{64}$")
 )
@@ -33,12 +34,20 @@ var (
 type Version struct {
 	Sequence uint64
 	Attempt  uint64
+	Patch    uint64
 }
 
 func ParseVersion(value string) (Version, error) {
+	if stable := stablePattern.FindStringSubmatch(value); stable != nil {
+		patch, err := strconv.ParseUint(stable[1], 10, 64)
+		if err != nil {
+			return Version{}, errors.New("stable version overflow")
+		}
+		return Version{Patch: patch}, nil
+	}
 	m := previewPattern.FindStringSubmatch(value)
 	if m == nil {
-		return Version{}, errors.New("invalid preview version")
+		return Version{}, errors.New("invalid release version")
 	}
 	s, e1 := strconv.ParseUint(m[1], 10, 64)
 	a, e2 := strconv.ParseUint(m[2], 10, 64)
@@ -49,6 +58,11 @@ func ParseVersion(value string) (Version, error) {
 }
 
 func (v Version) NewerThan(old Version) bool {
+	// Stable 0.2.x supersedes every 0.2.0 preview. Never compare a public
+	// patch number with the independent CI build sequence.
+	if v.Patch != 0 || old.Patch != 0 {
+		return v.Patch > old.Patch
+	}
 	return v.Sequence > old.Sequence || v.Sequence == old.Sequence && v.Attempt > old.Attempt
 }
 

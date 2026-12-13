@@ -3,14 +3,17 @@ package core
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 )
 
 // This isolated enrollment prototype is deliberately not registered by
-// Handler or the production terminal coordinator. Credentials are volatile
-// until a separately reviewed persistent store and helper installer exist.
+// Handler or the production terminal coordinator. The proposed credential
+// table is installed only by the isolated fixture until schema migration
+// and helper installation are reviewed.
 const helperGrantPrefix = "thg1."
 const helperCredentialPrefix = "th1."
 
@@ -21,9 +24,49 @@ type helperGrant struct {
 }
 
 type helperEnrollment struct {
-	terminal    *terminalCoordinator
-	grants      map[[32]byte]helperGrant
-	credentials map[string][32]byte
+	terminal *terminalCoordinator
+	grants   map[[32]byte]helperGrant
+}
+
+// Proposed schema extension; NOT executed by OpenStore or the production
+// migration path. Only a test fixture creates this table for now.
+const helperCredentialTable = "CREATE TABLE terminal_helper_credentials (device_id TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE, credential_hash BLOB UNIQUE NOT NULL CHECK(length(credential_hash)=32))"
+
+func (h *helperEnrollment) credential(ctx context.Context, device string) ([32]byte, bool, error) {
+	var hash [32]byte
+	var raw []byte
+	err := h.terminal.auth.store.db.QueryRowContext(ctx,
+		"SELECT credential_hash FROM terminal_helper_credentials WHERE device_id=?", device).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hash, false, nil
+	}
+	if err != nil {
+		return hash, false, err
+	}
+	if len(raw) != len(hash) {
+		return hash, false, errors.New("invalid helper credential hash")
+	}
+	copy(hash[:], raw)
+	return hash, true, nil
+}
+
+func (h *helperEnrollment) credentialCount(ctx context.Context) (int, error) {
+	var count int
+	err := h.terminal.auth.store.db.QueryRowContext(ctx,
+		"SELECT count(*) FROM terminal_helper_credentials AS h JOIN devices AS d ON d.id=h.device_id WHERE d.revoked_at IS NULL").Scan(&count)
+	return count, err
+}
+
+func (h *helperEnrollment) insertCredential(ctx context.Context, device string, hash [32]byte) error {
+	_, err := h.terminal.auth.store.db.ExecContext(ctx,
+		"INSERT INTO terminal_helper_credentials(device_id,credential_hash) VALUES(?,?)", device, hash[:])
+	return err
+}
+
+func (h *helperEnrollment) deleteCredential(ctx context.Context, device string) error {
+	_, err := h.terminal.auth.store.db.ExecContext(ctx,
+		"DELETE FROM terminal_helper_credentials WHERE device_id=?", device)
+	return err
 }
 
 func helperTokenHash(value, prefix string) ([32]byte, bool) {
@@ -42,7 +85,6 @@ func newIsolatedHelperEnrollment(m *terminalCoordinator) *helperEnrollment {
 	}
 	return &helperEnrollment{
 		terminal: m, grants: make(map[[32]byte]helperGrant),
-		credentials: make(map[string][32]byte),
 	}
 }
 
@@ -87,7 +129,12 @@ func (h *helperEnrollment) issue(w http.ResponseWriter, r *http.Request) {
 		status(w, 409, "device_unavailable")
 		return
 	}
-	if _, exists := h.credentials[input.Device]; exists {
+	_, exists, err := h.credential(r.Context(), input.Device)
+	if err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
+	if exists {
 		status(w, 409, "helper_already_enrolled")
 		return
 	}
@@ -100,7 +147,12 @@ func (h *helperEnrollment) issue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(h.grants) >= maxGrants || len(h.credentials) >= maxDevices {
+	count, err := h.credentialCount(r.Context())
+	if err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
+	if len(h.grants) >= maxGrants || count >= maxDevices {
 		status(w, 409, "helper_limit")
 		return
 	}
@@ -146,7 +198,17 @@ func (h *helperEnrollment) enroll(w http.ResponseWriter, r *http.Request) {
 		status(w, 403, "forbidden")
 		return
 	}
-	if _, exists := h.credentials[grant.device]; exists || len(h.credentials) >= maxDevices {
+	_, exists, err := h.credential(r.Context(), grant.device)
+	if err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
+	count, err := h.credentialCount(r.Context())
+	if err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
+	if exists || count >= maxDevices {
 		delete(h.grants, hash)
 		status(w, 409, "helper_unavailable")
 		return
@@ -156,8 +218,12 @@ func (h *helperEnrollment) enroll(w http.ResponseWriter, r *http.Request) {
 		status(w, 503, "helper_unavailable")
 		return
 	}
+	// Consume the grant only after the credential has been persisted.
+	if err := h.insertCredential(r.Context(), grant.device, credentialHash); err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
 	delete(h.grants, hash)
-	h.credentials[grant.device] = credentialHash
 	writeJSON(w, 201, map[string]string{"device": grant.device, "credential": helperCredentialPrefix + token})
 }
 
@@ -178,7 +244,11 @@ func (h *helperEnrollment) verify(w http.ResponseWriter, r *http.Request) {
 	d := h.terminal.auth.devices
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	expected, exists := h.credentials[input.Device]
+	expected, exists, err := h.credential(r.Context(), input.Device)
+	if err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
 	if !bearer || !valid || !exists || subtle.ConstantTimeCompare(hash[:], expected[:]) != 1 || h.platform(r.Context(), input.Device) == "" {
 		status(w, 403, "forbidden")
 		return
@@ -201,7 +271,10 @@ func (h *helperEnrollment) revoke(w http.ResponseWriter, r *http.Request) {
 		status(w, 403, "forbidden")
 		return
 	}
-	delete(h.credentials, input.Device)
+	if err := h.deleteCredential(r.Context(), input.Device); err != nil {
+		status(w, 503, "helper_unavailable")
+		return
+	}
 	for hash, grant := range h.grants {
 		if grant.device == input.Device {
 			delete(h.grants, hash)

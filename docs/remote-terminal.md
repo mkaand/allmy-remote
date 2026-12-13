@@ -401,3 +401,15 @@ publication/installer contract. Local administrator consent and OS-protected
 credential storage must precede enabling this transport; possession of a
 grant is not proof of an elevated process. Separate helper control
 generation, session admission and the native endpoint remain to implement.
+
+### Persistent helper credential prototype
+
+The isolated fixture now explicitly creates the proposed helper credential
+table and persists only credential hashes, with a unique device binding
+and foreign-key deletion. Tests exercise restart persistence, explicit
+revocation and deletion. Grant state remains bounded and volatile; no
+production route or schema migration is registered. Schema 5 is unchanged
+outside the fixture. The eventual durable migration and signed helper
+distribution must be coordinated with the stable version transition.
+Linux helper credential storage must also address OP-86's firmware/TPM
+recovery requirements; no silent change to the current PCR policy.

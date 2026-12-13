@@ -138,3 +138,24 @@ func TestRejectUnexpectedArchiveMember(t *testing.T) {
 		t.Fatal("accepted traversal member")
 	}
 }
+
+func TestStableReleaseVersionOrdering(t *testing.T) {
+	values := []string{"v0.2.0-preview.999999.99", "v0.2.1", "0.2.2", "v0.2.10"}
+	for i, value := range values {
+		current, err := ParseVersion(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j, otherValue := range values {
+			other, err := ParseVersion(otherValue)
+			if err != nil || current.NewerThan(other) != (i > j) {
+				t.Fatalf("incorrect release ordering: %s versus %s", value, otherValue)
+			}
+		}
+	}
+	for _, value := range []string{"v0.2.0", "v0.2.01", "v0.3.1", "v0.2.1-rc.1", "v0.2.1+build", "v0.2.18446744073709551616"} {
+		if _, err := ParseVersion(value); err == nil {
+			t.Fatalf("invalid stable release accepted: %s", value)
+		}
+	}
+}

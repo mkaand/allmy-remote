@@ -13,6 +13,9 @@ import (
 func newHelperFixture(t *testing.T) *mediaFixture {
 	t.Helper()
 	s, _ := testStore(t)
+	if _, err := s.db.Exec(helperCredentialTable); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
 		t.Fatal(err)
 	}
@@ -123,4 +126,66 @@ func TestTerminalHelperRoutesNotRegistered(t *testing.T) {
 	f.post(t, "/api/v1/terminal/helper/enroll", struct{}{}, 404, nil)
 	f.post(t, "/api/v1/terminal/helper/verify", struct{}{}, 404, nil)
 	f.post(t, "/api/v1/terminal/helper/revoke", struct{}{}, 404, nil)
+}
+
+// Persist only hashes, not the bearer token. Reopen the database, construct
+// a fresh coordinator, verify that the hash survives, then verify revocation
+// and the foreign-key deletion boundary. No production migration is invoked.
+func TestTerminalHelperCredentialPersistence(t *testing.T) {
+	ctx := context.Background()
+	s, dir := testStore(t)
+	if _, err := s.db.Exec(helperCredentialTable); err != nil {
+		t.Fatal(err)
+	}
+	device := "synthetic-device"
+	_, deviceHash, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO devices(id,name,credential_hash,created_at,platform) VALUES(?,?,?,?,?)",
+		device, "Synthetic", deviceHash[:], time.Now().Unix(), "linux"); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAuth(s, "https://localhost:12345")
+	h := newIsolatedHelperEnrollment(&terminalCoordinator{auth: a})
+	_, hash, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.insertCredential(ctx, device, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.insertCredential(ctx, device, hash); err == nil {
+		t.Fatal("duplicate helper credential accepted")
+	}
+	a.devices.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := OpenStore(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	a = NewAuth(next, "https://localhost:12345")
+	defer a.devices.Close()
+	h = newIsolatedHelperEnrollment(&terminalCoordinator{auth: a})
+	if got, exists, err := h.credential(ctx, device); err != nil || !exists || got != hash {
+		t.Fatal("helper credential hash did not survive restart")
+	}
+	if err := h.deleteCredential(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, err := h.credential(ctx, device); err != nil || exists {
+		t.Fatal("revoked helper hash survived")
+	}
+	if err := h.insertCredential(ctx, device, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.db.Exec("DELETE FROM devices WHERE id=?", device); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, err := h.credential(ctx, device); err != nil || exists {
+		t.Fatal("deleted device retained helper credential")
+	}
 }

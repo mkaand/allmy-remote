@@ -63,3 +63,25 @@ func TestServerCompatibilityIdentity(t *testing.T) {
 		t.Fatal("redirect was followed or accepted")
 	}
 }
+
+func TestStableServerCompatibilityVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version  string
+		sequence uint64
+		want     bool
+	}{
+		{"0.2.1", 203, true},
+		{"0.2.2", 204, true},
+		{"0.2.1", 0, false},
+		{"v0.2.1", 203, false},
+		{"0.2.01", 203, false},
+		{"0.2.0-preview.203", 203, true},
+		{"0.2.0-preview.202", 203, false},
+		{"0.2.0-preview.203.1", 203, false},
+		{"0.2.1-rc.1", 203, false},
+	} {
+		if validServerVersion(tc.version, tc.sequence) != tc.want {
+			t.Fatalf("unexpected server version validation: %s, %d", tc.version, tc.sequence)
+		}
+	}
+}

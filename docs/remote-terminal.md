@@ -452,3 +452,30 @@ protected credential storage and consent, cross-process cleanup
 acknowledgement, updater coordination, production route admission and
 v0.2.1 release migration remain open. No machine configuration or TPM
 policy is changed.
+
+### Native helper prerequisites: identity and protected credential loading
+
+The Windows elevated local adapter now requires an enabled Administrators
+group, rejects deny-only group membership and restricted tokens, and
+creates its child with a fresh Unicode environment derived from the
+system directory rather than inheriting the parent's PATH, module path or
+environment secrets. Standard ConPTY behavior is unchanged. This is not
+yet proof of the enrolled interactive account or a protected installation.
+
+Linux has a deliberately unwired reader for an encrypted systemd credential
+unsealed into the fixed terminal-helper service credential directory.
+It requires real/effective root UID/GID, root-owned non-writable parent
+directories, a private credential directory, an exact 0400 regular file
+with one link, bounded strict JSON, and matching expected origin/device.
+It does not accept a user-supplied path or CREDENTIALS_DIRECTORY override,
+reuse the normal user's broker, create a plaintext fallback, provision a
+TPM credential or install/start a service. Root and non-root tests check
+the protected read boundary using synthetic data.
+
+The actual systemd credential directory permissions must be verified on
+the supported platforms before activation. The TPM policy and recovery
+contract remain subject to OP-86; no PCR policy change is made. Windows
+protected credential storage, executable/ACL verification, local
+enrollment consent and active-console identity, native containment and
+signed installer/update integration remain required before enabling a
+real privileged helper.

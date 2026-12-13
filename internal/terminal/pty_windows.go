@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -57,7 +58,39 @@ func windowsTerminalIdentity(wantElevated bool) error {
 		user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
 		return errors.New("terminal requires an interactive user identity")
 	}
+	if wantElevated {
+		groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
+		if err != nil || groups == nil || !enabledAdministratorGroup(groups.AllGroups()) {
+			return errors.New("terminal requires enabled Administrator membership")
+		}
+		restricted, err := windows.GetCurrentProcessToken().IsRestricted()
+		if err != nil || restricted {
+			return errors.New("restricted Administrator token denied")
+		}
+	}
 	return nil
+}
+
+func enabledAdministratorGroup(groups []windows.SIDAndAttributes) bool {
+	for _, group := range groups {
+		if group.Sid != nil && group.Sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) &&
+			group.Attributes&windows.SE_GROUP_ENABLED != 0 &&
+			group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Build a fresh environment from OS-derived paths. Do not inherit user PATH,
+// module lookup, startup hooks or secrets from the parent process.
+func administratorEnvironment(systemDir string) []uint16 {
+	root := filepath.Dir(systemDir)
+	return utf16.Encode([]rune("PATH=" + systemDir + "\x00" +
+		"PATHEXT=.COM;.EXE;.BAT;.CMD\x00" +
+		"PSModulePath=" + filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "Modules") + "\x00" +
+		"SystemRoot=" + root + "\x00" +
+		"WINDIR=" + root + "\x00\x00"))
 }
 
 func ordinaryWindowsUser() error {
@@ -199,9 +232,15 @@ func startWindowsPTYWithDirectory(ctx context.Context, columns, rows uint16, ele
 	startup.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	startup.ProcThreadAttributeList = attrs.List()
 	var pi windows.ProcessInformation
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_SUSPENDED)
+	var environment *uint16
+	if elevated {
+		block := administratorEnvironment(dir)
+		environment = &block[0]
+		flags |= windows.CREATE_UNICODE_ENVIRONMENT
+	}
 	if err := windows.CreateProcess(app, line, nil, nil, false,
-		windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_SUSPENDED,
-		nil, cwd, &startup.StartupInfo, &pi); err != nil {
+		flags, environment, cwd, &startup.StartupInfo, &pi); err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(pi.Thread)

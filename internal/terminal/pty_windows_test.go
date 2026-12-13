@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
@@ -156,6 +157,8 @@ func TestWindowsAdministratorPTYIdentity(t *testing.T) {
 		t.Log("administrator execution unavailable in this runner; rejection verified")
 		return
 	}
+	t.Setenv("ALLMY_UNTRUSTED_ENVIRONMENT", "inherited")
+	t.Setenv("PSModulePath", "C:\\untrusted-modules")
 	s, err := StartWindowsAdministratorPTY(ctx, 80, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -167,13 +170,13 @@ func TestWindowsAdministratorPTYIdentity(t *testing.T) {
 		_, _ = io.Copy(&buf, io.LimitReader(s, 256*1024))
 		output <- buf.String()
 	}()
-	command := "$p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); Write-Output ('ALLMY_ADMIN='+$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); exit 0\r"
+	command := "$p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); Write-Output ('ALLMY_ADMIN='+$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); Write-Output ('ALLMY_CLEAN='+(-not (Test-Path Env:ALLMY_UNTRUSTED_ENVIRONMENT))); exit 0\r"
 	if _, err := s.Write([]byte(command)); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case got := <-output:
-		if !strings.Contains(got, "ALLMY_ADMIN=True") {
+		if !strings.Contains(got, "ALLMY_ADMIN=True") || !strings.Contains(got, "ALLMY_CLEAN=True") {
 			t.Fatalf("administrator identity mismatch: %q", got)
 		}
 	case <-ctx.Done():
@@ -181,5 +184,42 @@ func TestWindowsAdministratorPTYIdentity(t *testing.T) {
 	}
 	if code, err := s.Wait(); code != 0 || err != nil {
 		t.Fatalf("administrator ConPTY exit: %d, %v", code, err)
+	}
+}
+
+func TestAdministratorGroupGate(t *testing.T) {
+	sid, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		attributes uint32
+		want       bool
+	}{
+		{0, false},
+		{windows.SE_GROUP_USE_FOR_DENY_ONLY, false},
+		{windows.SE_GROUP_ENABLED | windows.SE_GROUP_USE_FOR_DENY_ONLY, false},
+		{windows.SE_GROUP_ENABLED, true},
+	} {
+		if enabledAdministratorGroup([]windows.SIDAndAttributes{{Sid: sid, Attributes: tc.attributes}}) != tc.want {
+			t.Fatal("incorrect administrator group classification")
+		}
+	}
+	if enabledAdministratorGroup(nil) {
+		t.Fatal("missing administrator group accepted")
+	}
+}
+
+func TestAdministratorEnvironmentIsolation(t *testing.T) {
+	t.Setenv("PATH", "C:\\untrusted")
+	t.Setenv("PSModulePath", "C:\\untrusted")
+	t.Setenv("ALLMY_SECRET_FIXTURE", "secret")
+	raw := administratorEnvironment("C:\\Windows\\System32")
+	text := string(utf16.Decode(raw))
+	if !strings.HasSuffix(text, "\x00\x00") ||
+		!strings.Contains(text, "PATH=C:\\Windows\\System32\x00") ||
+		!strings.Contains(text, "PSModulePath=C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules\x00") ||
+		strings.Contains(text, "untrusted") || strings.Contains(text, "ALLMY_SECRET_FIXTURE") {
+		t.Fatal("administrator environment was not isolated")
 	}
 }

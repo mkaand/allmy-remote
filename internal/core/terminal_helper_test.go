@@ -225,8 +225,8 @@ func TestIsolatedElevatedHelperControl(t *testing.T) {
 	}
 	dial := func(credential, protocol string) (*websocket.Conn, *http.Response, error) {
 		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(f.server.URL, "https")+"/api/v1/terminal/helper/channel", &websocket.DialOptions{
-			HTTPClient: f.server.Client(),
-			HTTPHeader: http.Header{"Authorization": {"Bearer " + credential}},
+			HTTPClient:   f.server.Client(),
+			HTTPHeader:   http.Header{"Authorization": {"Bearer " + credential}},
 			Subprotocols: []string{protocol},
 		})
 	}

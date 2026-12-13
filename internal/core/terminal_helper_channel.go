@@ -58,7 +58,7 @@ func (h *helperEnrollment) agentLocked(r *http.Request, rec *terminalRecord, key
 		return false
 	}
 	b := rec.session.Binding
-	c := h.connectionLocked(r.Context(), b)
+	c := h.terminal.recordConnectionLocked(r.Context(), rec)
 	entry := h.active[b.Device]
 	if c == nil || entry == nil || subtle.ConstantTimeCompare(hash[:], entry.hash[:]) != 1 {
 		return false

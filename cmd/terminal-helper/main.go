@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/agentupdate"
 )
 
@@ -67,6 +68,16 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			return err
 		}
 		_, err := fmt.Fprintln(output, "HELPER INSTALLATION PREFLIGHT PASS")
+		return err
+	}
+	if len(args) == 1 && args[0] == "--verify-local-consent" {
+		if err := checkInstallation(input); err != nil {
+			return err
+		}
+		if err := agent.VerifyNativeHelperAuthorization(); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(output, "HELPER LOCAL AUTHORIZATION PREFLIGHT PASS")
 		return err
 	}
 	return errors.New("terminal helper activation unavailable")

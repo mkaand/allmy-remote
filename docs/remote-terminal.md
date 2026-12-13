@@ -569,3 +569,29 @@ It has no ordinary-agent caller. Existing different helper versions
 require the later reviewed protected update commit boundary. No machine
 provisioning is authorized until the caller, native login binding, consent
 and lifecycle contracts are complete.
+
+### Protected local consent and active-login preflight
+
+The helper reads an explicit versioned opt-in bound to origin, device
+and OS principal, separately from the ordinary user's terminal
+preference. Linux requires a fixed root-owned 0600 regular consent
+file, protected path and no links. Windows requires a binary consent
+record under the protected helper HKLM key and existing ACL validation.
+Missing, malformed or disabled records fail closed. The authorization
+snapshot includes the separate native credential and a pinned active
+physical session. Its recheck rejects consent, credential or session
+replacement. Linux queries fixed system logind properties through
+/usr/bin/loginctl with a bounded timeout and clean environment; only an
+active local seat0 user graphical session for the exact UID qualifies.
+Windows checks the active console session and elevated token SID,
+then resolves the console's actual WTS user/domain to that same SID.
+An alternate administrator token must not substitute for the logged-in
+account. Locked local sessions remain eligible under the existing policy.
+
+The helper executable offers a read-only --verify-local-consent preflight
+after the signed installation proof. It does not create consent, write
+credentials, connect to the server, launch a shell or register a task.
+Live login checks, real platform provisioning and Stop/ordinary consent
+revocation integration require physical acceptance. The isolated relay's
+elevated agent authorization also now uses the pinned standard connection
+record, rather than accepting any replacement ordinary connection.

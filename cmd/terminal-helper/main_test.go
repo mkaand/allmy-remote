@@ -14,7 +14,7 @@ func TestHelperEntryPointFailsClosed(t *testing.T) {
 		out.String() != "v"+helperVersion+"\n" {
 		t.Fatal("invalid helper version output")
 	}
-	for _, args := range [][]string{nil, {"--run"}, {"--install"}, {"--verify-installation", "path"}} {
+	for _, args := range [][]string{nil, {"--run"}, {"--install"}, {"--verify-installation", "path"}, {"--verify-local-consent", "path"}} {
 		out.Reset()
 		if err := run(args, strings.NewReader(""), &out); err == nil || out.Len() != 0 {
 			t.Fatal("unapproved helper action accepted")

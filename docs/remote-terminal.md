@@ -545,3 +545,27 @@ Linux retains its root-only fixed path preflight. Native installation,
 consent, local login/session monitoring, cleanup acknowledgement and
 production activation are still open. No task, service, registry state
 or machine configuration is changed.
+
+### Native first-install commit primitive
+
+The already trusted local privileged installer can independently verify a
+helper manifest with the embedded release key and bounded exact payload
+before entering the filesystem commit. Linux stages in the held root-owned
+fixed directory and uses a non-replacing atomic rename. Windows creates
+the fixed protected directory with an explicit SYSTEM/Administrators
+descriptor, checks ancestor owner and ACL mutation rights, rejects reparse
+points, and stages with an explicit protected descriptor and a
+non-replacing write-through move. Identical retries reverify the existing
+file; a different existing executable, unsafe directory or untrusted
+signature fails closed. No old file or backup is made. Synthetic tests
+exercise actual first-install filesystem writes only in temporary fixture
+directories, never in a real machine installation. The Windows parent ACL
+policy is intentionally conservative; compatibility with the user's real
+Program Files/volume ACLs must be physically verified, not bypassed.
+
+This primitive does not self-elevate, accept arbitrary target paths,
+install services/tasks, register consent, or enable remote connections.
+It has no ordinary-agent caller. Existing different helper versions
+require the later reviewed protected update commit boundary. No machine
+provisioning is authorized until the caller, native login binding, consent
+and lifecycle contracts are complete.

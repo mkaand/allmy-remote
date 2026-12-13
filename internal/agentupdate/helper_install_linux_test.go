@@ -75,3 +75,48 @@ func TestProtectedLinuxHelperExecutable(t *testing.T) {
 	}
 	reject()
 }
+
+func TestLinuxHelperFirstInstall(t *testing.T) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
+		t.Skip("root-only isolated installation fixture")
+	}
+	m, pub, priv := helperFixture(t)
+	raw, sig := signedHelperFixture(t, m, priv)
+	v, err := VerifyHelperRelease(raw, sig, pub, m.Version, m.Revision, m.ServerSequence, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	path := filepath.Join(dir, v.binary.Name)
+	if installLinuxHelperAt(fd, v, []byte("altered")) == nil {
+		t.Fatal("unverified payload installed")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("invalid payload created executable")
+	}
+	if err := installLinuxHelperAt(fd, v, []byte("linux fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installLinuxHelperAt(fd, v, []byte("linux fixture")); err != nil {
+		t.Fatal("identical retry failed")
+	}
+	if err := os.WriteFile(path, []byte("different"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if installLinuxHelperAt(fd, v, []byte("linux fixture")) == nil {
+		t.Fatal("different installed file replaced")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "different" {
+		t.Fatal("existing executable changed")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("unexpected installation residue")
+	}
+}

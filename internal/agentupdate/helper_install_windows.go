@@ -3,6 +3,7 @@
 package agentupdate
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -93,6 +94,74 @@ func verifyHelperACL(h windows.Handle) bool {
 // never a binary in the ordinary agent directory. This read-only preflight
 // does not create a task, elevate a caller or launch an executable.
 func VerifyInstalledWindowsHelper(v VerifiedHelper) error {
+	return withWindowsHelperDirectory(v, false, func(dir string) error {
+		return verifyWindowsHelperFile(filepath.Join(dir, helperBinaryName(v.platform)), v)
+	})
+}
+
+// Parent directories may allow ordinary read/traverse, but no ordinary
+// principal may delete or modify an ancestor or its security descriptor.
+// Only the final Program Files directory must also deny creating children;
+// a volume root can legitimately allow creating unrelated directories.
+func protectedHelperParentACL(sd *windows.SECURITY_DESCRIPTOR, allowCreate bool) bool {
+	if sd == nil || !sd.IsValid() {
+		return false
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || !trustedHelperFilePrincipal(owner) {
+		return false
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		return false
+	}
+	const deleteChild = 0x40
+	mask := windows.ACCESS_MASK(windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER |
+		windows.FILE_WRITE_ATTRIBUTES | windows.FILE_WRITE_EA | deleteChild | windows.GENERIC_ALL | windows.GENERIC_WRITE)
+	if !allowCreate {
+		mask |= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(acl, i, &ace) != nil || ace == nil {
+			return false
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !trustedHelperFilePrincipal(sid) && ace.Mask&mask != 0 {
+			return false
+		}
+	}
+	runtime.KeepAlive(sd)
+	return true
+}
+
+func trustedHelperFilePrincipal(sid *windows.SID) bool {
+	// Windows Modules Installer (TrustedInstaller) owns protected OS paths.
+	return sid != nil && (sid.IsWellKnown(windows.WinLocalSystemSid) ||
+		sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+		sid.String() == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+}
+
+func verifyHelperParent(h windows.Handle, allowCreate bool) bool {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	return err == nil && protectedHelperParentACL(sd, allowCreate)
+}
+
+func helperSecurityAttributes() (*windows.SecurityAttributes, error) {
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	if err != nil {
+		return nil, err
+	}
+	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+}
+
+func withWindowsHelperDirectory(v VerifiedHelper, create bool, action func(string) error) error {
 	if v.platform != "windows/amd64" || terminal.WindowsAdministratorIdentity() != nil {
 		return errProtectedHelper
 	}
@@ -106,9 +175,15 @@ func VerifyInstalledWindowsHelper(v VerifiedHelper) error {
 	if err != nil || windows.GetDriveType(drive) != 3 {
 		return errProtectedHelper
 	}
-	// Open every directory in root-to-leaf order. The installed directory
-	// and executable have explicit administrator-only ACLs. The installer
-	// must separately establish the protected parent and task boundary.
+	// Hold every ancestor handle while verifying the fixed directory.
+	rootHandle, err := openHelperPath(root, true)
+	if err != nil {
+		return errProtectedHelper
+	}
+	defer windows.CloseHandle(rootHandle)
+	if !verifyHelperParent(rootHandle, true) {
+		return errProtectedHelper
+	}
 	var parents []string
 	for p := programFiles; p != root; p = filepath.Dir(p) {
 		if filepath.Dir(p) == p {
@@ -122,8 +197,24 @@ func VerifyInstalledWindowsHelper(v VerifiedHelper) error {
 			return errProtectedHelper
 		}
 		defer windows.CloseHandle(h)
+		if !verifyHelperParent(h, i != 0) {
+			return errProtectedHelper
+		}
 	}
 	dir := filepath.Join(programFiles, helperDirectoryName)
+	if create {
+		name, err := windows.UTF16PtrFromString(dir)
+		if err != nil {
+			return errProtectedHelper
+		}
+		sa, err := helperSecurityAttributes()
+		if err != nil {
+			return errProtectedHelper
+		}
+		if err := windows.CreateDirectory(name, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return errProtectedHelper
+		}
+	}
 	h, err := openHelperPath(dir, true)
 	if err != nil {
 		return errProtectedHelper
@@ -132,7 +223,7 @@ func VerifyInstalledWindowsHelper(v VerifiedHelper) error {
 	if !verifyHelperACL(h) {
 		return errProtectedHelper
 	}
-	return verifyWindowsHelperFile(filepath.Join(dir, helperBinaryName(v.platform)), v)
+	return action(dir)
 }
 
 func verifyWindowsHelperFile(path string, v VerifiedHelper) error {
@@ -153,4 +244,68 @@ func verifyWindowsHelperFile(path string, v VerifiedHelper) error {
 		return errProtectedHelper
 	}
 	return nil
+}
+
+func installNativeHelper(v VerifiedHelper, data []byte) error {
+	if v.VerifyBinary(bytes.NewReader(data)) != nil {
+		return errProtectedHelper
+	}
+	return withWindowsHelperDirectory(v, true, func(dir string) error {
+		return installWindowsHelperAt(dir, v, data)
+	})
+}
+
+func installWindowsHelperAt(dir string, v VerifiedHelper, data []byte) error {
+	if v.platform != "windows/amd64" || v.VerifyBinary(bytes.NewReader(data)) != nil {
+		return errProtectedHelper
+	}
+	dirHandle, err := openHelperPath(dir, true)
+	if err != nil {
+		return errProtectedHelper
+	}
+	defer windows.CloseHandle(dirHandle)
+	if !verifyHelperACL(dirHandle) {
+		return errProtectedHelper
+	}
+	target := filepath.Join(dir, helperBinaryName(v.platform))
+	if _, err := os.Lstat(target); err == nil {
+		return verifyWindowsHelperFile(target, v)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return errProtectedHelper
+	}
+	stageName, err := helperStageName()
+	if err != nil {
+		return errProtectedHelper
+	}
+	stage := filepath.Join(dir, stageName)
+	from, err := windows.UTF16PtrFromString(stage)
+	if err != nil {
+		return errProtectedHelper
+	}
+	to, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return errProtectedHelper
+	}
+	sa, err := helperSecurityAttributes()
+	if err != nil {
+		return errProtectedHelper
+	}
+	h, err := windows.CreateFile(from, windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_WRITE_THROUGH, 0)
+	if err != nil {
+		return errProtectedHelper
+	}
+	defer os.Remove(stage)
+	file := os.NewFile(uintptr(h), stage)
+	n, writeErr := file.Write(data)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if n != len(data) || errors.Join(writeErr, syncErr, closeErr) != nil {
+		return errProtectedHelper
+	}
+	// MOVEFILE_REPLACE_EXISTING is deliberately not set.
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return verifyWindowsHelperFile(target, v)
+	}
+	return verifyWindowsHelperFile(target, v)
 }

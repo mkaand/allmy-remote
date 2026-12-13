@@ -3,6 +3,7 @@
 package agentupdate
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"strings"
@@ -25,6 +26,12 @@ func rootControlledHelperDir(fd int) bool {
 // checked without following symlinks. Hash and ownership refer to the same
 // open file, rather than a subsequent path lookup.
 func VerifyInstalledLinuxHelper(v VerifiedHelper) error {
+	return withLinuxHelperDirectory(v, func(fd int) error {
+		return verifyLinuxHelperAt(fd, v)
+	})
+}
+
+func withLinuxHelperDirectory(v VerifiedHelper, action func(int) error) error {
 	if v.platform != "linux/amd64" || os.Getuid() != 0 || os.Geteuid() != 0 ||
 		os.Getgid() != 0 || os.Getegid() != 0 {
 		return errProtectedHelper
@@ -48,7 +55,7 @@ func VerifyInstalledLinuxHelper(v VerifiedHelper) error {
 			return errProtectedHelper
 		}
 	}
-	return verifyLinuxHelperAt(fd, v)
+	return action(fd)
 }
 
 func verifyLinuxHelperAt(dir int, v VerifiedHelper) error {
@@ -69,4 +76,55 @@ func verifyLinuxHelperAt(dir int, v VerifiedHelper) error {
 		return errProtectedHelper
 	}
 	return nil
+}
+
+func installNativeHelper(v VerifiedHelper, data []byte) error {
+	return withLinuxHelperDirectory(v, func(fd int) error {
+		return installLinuxHelperAt(fd, v, data)
+	})
+}
+
+// Only called with the trusted install directory held open. A successful
+// retry is idempotent; replacement of a different binary needs a distinct
+// reviewed update transaction. No backup or old executable is created.
+func installLinuxHelperAt(dir int, v VerifiedHelper, data []byte) error {
+	if v.platform != "linux/amd64" || !rootControlledHelperDir(dir) ||
+		v.VerifyBinary(bytes.NewReader(data)) != nil {
+		return errProtectedHelper
+	}
+	name := helperBinaryName(v.platform)
+	var existing unix.Stat_t
+	if err := unix.Fstatat(dir, name, &existing, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return verifyLinuxHelperAt(dir, v)
+	} else if !errors.Is(err, unix.ENOENT) {
+		return errProtectedHelper
+	}
+	stage, err := helperStageName()
+	if err != nil {
+		return errProtectedHelper
+	}
+	fd, err := unix.Openat(dir, stage, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return errProtectedHelper
+	}
+	defer unix.Unlinkat(dir, stage, 0)
+	file := os.NewFile(uintptr(fd), stage)
+	n, writeErr := file.Write(data)
+	modeErr := unix.Fchmod(fd, 0700)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if n != len(data) || errors.Join(writeErr, modeErr, syncErr, closeErr) != nil {
+		return errProtectedHelper
+	}
+	// No replacement even if another installer raced the initial check.
+	if err := unix.Renameat2(dir, stage, dir, name, unix.RENAME_NOREPLACE); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return verifyLinuxHelperAt(dir, v)
+		}
+		return errProtectedHelper
+	}
+	if unix.Fsync(dir) != nil {
+		return errProtectedHelper
+	}
+	return verifyLinuxHelperAt(dir, v)
 }

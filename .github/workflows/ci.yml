@@ -146,7 +146,7 @@ jobs:
         run: |
           python tools/windows_icon.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -mod=readonly -v ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent
+          go test -mod=readonly -v ./internal/agent ./internal/agentupdate ./internal/terminal ./internal/capture ./cmd/agent ./cmd/terminal-helper
       - name: Capture encoding benchmark
         run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
       - name: Agent build
@@ -174,6 +174,25 @@ jobs:
             allmy-remote.exe
             SHA256SUMS
             BUILD-INFO
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build separate Windows helper preflight
+        run: |
+          $version = python scripts/release_version.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path helper-build | Out-Null
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.helperVersion=$version -X main.helperRevision=$env:GITHUB_SHA -X main.helperSequence=$env:GITHUB_RUN_NUMBER" -o helper-build/allmy-terminal-helper.exe ./cmd/terminal-helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = & .\helper-build\allmy-terminal-helper.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "v$version") { throw "Helper version mismatch" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath helper-build/allmy-terminal-helper.exe).Hash.ToLowerInvariant()
+          "$hash  allmy-terminal-helper.exe" | Set-Content -Encoding ascii helper-build/SHA256SUMS
+          @("version=v$version", "revision=$env:GITHUB_SHA", "platform=windows/amd64", "sequence=$env:GITHUB_RUN_NUMBER") | Set-Content -Encoding ascii helper-build/BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: terminal-helper-windows-attempt-${{ github.run_attempt }}
+          path: helper-build/
           if-no-files-found: error
           retention-days: 7
 
@@ -239,6 +258,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build separate Linux helper preflight
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/release_version.py)"
+          mkdir helper-build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w -X main.helperVersion=$version -X main.helperRevision=$GITHUB_SHA -X main.helperSequence=$GITHUB_RUN_NUMBER" -o helper-build/allmy-terminal-helper ./cmd/terminal-helper
+          test "$(helper-build/allmy-terminal-helper --version)" = "v$version"
+          cd helper-build
+          sha256sum allmy-terminal-helper > SHA256SUMS
+          printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\nsequence=%s\n' "$version" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" > BUILD-INFO
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: terminal-helper-linux-attempt-${{ github.run_attempt }}
+          path: helper-build/
+          if-no-files-found: error
+          retention-days: 7
+
   agent-release-set:
     name: Cross-platform agent release set
     needs: [windows-agent, linux-agent]
@@ -261,6 +297,31 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-linux-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/agent-set/linux"
           python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" > "$RUNNER_TEMP/agent-release.json"
           cat "$RUNNER_TEMP/agent-release.json"
+      - name: Verify exact helper build set with ephemeral CI signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          helper_root="$RUNNER_TEMP/helper-set"
+          mkdir -p "$helper_root/windows" "$helper_root/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "terminal-helper-windows-attempt-$GITHUB_RUN_ATTEMPT" --dir "$helper_root/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "terminal-helper-linux-attempt-$GITHUB_RUN_ATTEMPT" --dir "$helper_root/linux"
+          keydir="$(mktemp -d "$RUNNER_TEMP/helper-test-key.XXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$keydir/private.pem"
+          openssl pkey -in "$keydir/private.pem" -pubout -out "$keydir/public.pem"
+          python3 - "$helper_root" "$RUNNER_TEMP/helper-test-release" "$keydir" <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from prepare_terminal_helper_release import prepare
+          from release_version import read_version
+          root, output, keydir = map(Path, sys.argv[1:])
+          prepare(root, output, "v" + read_version(), os.environ["GITHUB_SHA"],
+                  int(os.environ["GITHUB_RUN_NUMBER"]), keydir / "private.pem", keydir / "public.pem")
+          PY
+          echo "HELPER BUILD SET PASS (ephemeral CI signature, not a release)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: allmy-agent-release-manifest-attempt-${{ github.run_attempt }}

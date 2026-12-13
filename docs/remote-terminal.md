@@ -521,3 +521,27 @@ provisioning and update commit boundaries are still required. No helper
 artifact is included in the public release or installed by this increment;
 production runtime, service/task registration and local consent remain
 disabled pending completion and acceptance.
+
+### Native preflight executable and actual CI binary set
+
+Both platform jobs build a separate allmy-terminal-helper executable with
+the canonical release version, exact revision and server sequence. The
+ordinary agent ZIP and installer remain unchanged. The helper artifact
+set is independently checked by the cross-platform CI job using an
+ephemeral test signing key, never the release private key. No public
+helper release or installation is authorized by this test.
+
+The executable currently implements only --version and a read-only
+--verify-installation command that accepts bounded signed metadata on
+stdin and checks the pinned release key, link-time identity and protected
+fixed installed executable. All other invocations fail closed. Windows
+preflight requires an already elevated interactive administrator, a
+fixed local Program Files location, no reparse points, explicit protected
+SYSTEM/Administrators-only ACLs on the helper directory and file, one
+hard link, and hash/size verification on the same open handle. The
+privileged installer must still establish and maintain the trusted parent
+directory and task boundary; preflight alone is not permission to launch.
+Linux retains its root-only fixed path preflight. Native installation,
+consent, local login/session monitoring, cleanup acknowledgement and
+production activation are still open. No task, service, registry state
+or machine configuration is changed.

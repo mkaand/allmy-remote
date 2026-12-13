@@ -32,8 +32,8 @@ func newWindowsHelperPipe() (windows.Handle, error) {
 
 // Only the fixed production name is used by the native entry. The private
 // name parameter supports collision-free actual named-pipe CI tests.
-// The launcher must verify the peer and provide bounded overlapped I/O
-// before transferring a connected stream to the IPC protocol.
+// The launcher must verify the peer and transfer the connected handle
+// to the bounded overlapped stream adapter.
 func createHelperPipeAt(name string, sa *windows.SecurityAttributes) (windows.Handle, error) {
 	path, err := windows.UTF16PtrFromString(name)
 	if err != nil || sa == nil || sa.SecurityDescriptor == nil || sa.InheritHandle != 0 {

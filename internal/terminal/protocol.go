@@ -146,18 +146,34 @@ type Stream struct {
 }
 
 func NewStream(secret []byte, session string, direction Direction, sealing bool) (*Stream, error) {
+	return NewModeStream(secret, session, direction, sealing, ModeStandard)
+}
+
+// NewModeStream separates elevated and standard cryptographic contexts,
+// including Ready proofs, even if the same test secret and session are used.
+// It is not an authorization mechanism; a privileged endpoint must obtain
+// its secret independently from the ordinary agent.
+func NewModeStream(secret []byte, session string, direction Direction, sealing bool, mode Mode) (*Stream, error) {
+	prefix := Protocol
+	switch mode {
+	case ModeStandard:
+	case ModeElevated:
+		prefix += "/elevated"
+	default:
+		return nil, ErrProtocol
+	}
 	id, err := base64.RawURLEncoding.Strict().DecodeString(session)
 	label := directionLabel(direction)
 	if len(secret) != SecretSize || err != nil || len(id) != 32 ||
 		base64.RawURLEncoding.EncodeToString(id) != session || label == "" {
 		return nil, ErrProtocol
 	}
-	key, err := hkdf.Key(sha256.New, secret, []byte(session), Protocol+"/"+label+"/aes-256-gcm", 32)
+	key, err := hkdf.Key(sha256.New, secret, []byte(session), prefix+"/"+label+"/aes-256-gcm", 32)
 	if err != nil {
 		return nil, ErrProtocol
 	}
 	defer clear(key)
-	proofKey, err := hkdf.Key(sha256.New, secret, []byte(session), Protocol+"/"+label+"/ready/hmac-sha256", 32)
+	proofKey, err := hkdf.Key(sha256.New, secret, []byte(session), prefix+"/"+label+"/ready/hmac-sha256", 32)
 	if err != nil {
 		return nil, ErrProtocol
 	}
@@ -171,7 +187,7 @@ func NewStream(secret []byte, session string, direction Direction, sealing bool)
 		return nil, ErrProtocol
 	}
 	mac := hmac.New(sha256.New, proofKey)
-	mac.Write([]byte(Protocol + "/" + label + "/ready/" + session))
+	mac.Write([]byte(prefix + "/" + label + "/ready/" + session))
 	s := &Stream{aead: aead, direction: direction, sealing: sealing}
 	copy(s.proof[:], mac.Sum(nil))
 	return s, nil

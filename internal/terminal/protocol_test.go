@@ -187,3 +187,57 @@ func FuzzParsePacket(f *testing.F) {
 		}
 	})
 }
+
+func TestTerminalModeCryptographicIsolation(t *testing.T) {
+	secret := bytes.Repeat([]byte{0x11}, SecretSize)
+	id := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))
+	for _, direction := range []Direction{BrowserToAgent, AgentToBrowser} {
+		for _, mode := range []Mode{ModeStandard, ModeElevated} {
+			other := ModeStandard
+			if mode == ModeStandard {
+				other = ModeElevated
+			}
+			s, err := NewModeStream(secret, id, direction, true, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := NewModeStream(secret, id, direction, false, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrong, err := NewModeStream(secret, id, direction, false, other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			t.Cleanup(r.Close)
+			t.Cleanup(wrong.Close)
+			packet, err := s.SealReady()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := wrong.Open(packet); err == nil {
+				t.Fatal("cross-mode Ready accepted")
+			}
+			if kind, _, err := r.Open(packet); err != nil || kind != Ready {
+				t.Fatal("matching mode rejected")
+			}
+			kind := Input
+			if direction == AgentToBrowser {
+				kind = Output
+			}
+			packet, err = s.Seal(kind, []byte("fixture"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, data, err := r.Open(packet); err != nil || got != kind || string(data) != "fixture" {
+				t.Fatal("mode-specific payload rejected")
+			}
+		}
+	}
+	for _, mode := range []Mode{"", "root", "unknown"} {
+		if _, err := NewModeStream(secret, id, BrowserToAgent, true, mode); err == nil {
+			t.Fatal("invalid explicit cryptographic mode accepted")
+		}
+	}
+}

@@ -16,9 +16,9 @@ const session = Buffer.alloc(32, 34).toString("base64url");
 const secret = Buffer.alloc(16, 17);
 const code = secret.toString("base64url");
 const protocol = "allmy.terminal.v1";
-const derive = (label, purpose) => Buffer.from(hkdfSync("sha256", secret, Buffer.from(session), protocol + "/" + label + "/" + purpose, 32));
-const proof = label => createHmac("sha256", derive(label, "ready/hmac-sha256")).update(protocol + "/" + label + "/ready/" + session).digest();
-function makePacket(direction, kind, sequence, data) {
+const derive = (label, purpose, prefix = protocol) => Buffer.from(hkdfSync("sha256", secret, Buffer.from(session), prefix + "/" + label + "/" + purpose, 32));
+const proof = (label, prefix = protocol) => createHmac("sha256", derive(label, "ready/hmac-sha256", prefix)).update(prefix + "/" + label + "/ready/" + session).digest();
+function makePacket(direction, kind, sequence, data, prefix = protocol) {
   const label = direction === 1 ? "browser-to-agent" : "agent-to-browser";
   const header = Buffer.alloc(16);
   header.set([84, 1, direction, kind]);
@@ -26,7 +26,7 @@ function makePacket(direction, kind, sequence, data) {
   header.writeUInt32BE(data.length, 12);
   const nonce = Buffer.alloc(12);
   nonce.writeBigUInt64BE(BigInt(sequence), 4);
-  const cipher = createCipheriv("aes-256-gcm", derive(label, "aes-256-gcm"), nonce);
+  const cipher = createCipheriv("aes-256-gcm", derive(label, "aes-256-gcm", prefix), nonce);
   cipher.setAAD(header);
   return Buffer.concat([header, cipher.update(data), cipher.final(), cipher.getAuthTag()]);
 }
@@ -84,4 +84,23 @@ test("terminal heading and palette follow native platform and resolved Dashboard
   assert.equal(dark.foreground, "#e2e8f0");
   assert.notEqual(light.cursor, dark.cursor);
   assert.deepEqual(Object.keys(light).sort(), Object.keys(dark).sort());
+});
+
+test("elevated terminal crypto uses separate mode-bound keys and proof", async () => {
+  const prefix = protocol + "/elevated";
+  const elevated = await createTerminalCrypto(code, session, "elevated");
+  assert.deepEqual(Buffer.from(await elevated.ready()), makePacket(1, K.ready, 1, proof("browser-to-agent", prefix), prefix));
+  const ready = makePacket(2, K.ready, 1, proof("agent-to-browser", prefix), prefix);
+  await elevated.open(Uint8Array.from(ready).buffer);
+  const input = new TextEncoder().encode("fixture");
+  assert.deepEqual(Buffer.from(await elevated.seal(K.input, input)), makePacket(1, K.input, 2, input, prefix));
+  const data = Buffer.from("fixture output");
+  const output = await elevated.open(Uint8Array.from(makePacket(2, K.output, 2, data, prefix)).buffer);
+  assert.deepEqual(Buffer.from(output.data), data);
+  elevated.close();
+  const standard = await createTerminalCrypto(code, session);
+  await assert.rejects(standard.open(Uint8Array.from(ready).buffer));
+  const wrong = await createTerminalCrypto(code, session, "elevated");
+  await assert.rejects(wrong.open(Uint8Array.from(makePacket(2, K.ready, 1, proof("agent-to-browser"))).buffer));
+  await assert.rejects(createTerminalCrypto(code, session, "root"));
 });

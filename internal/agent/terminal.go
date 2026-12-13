@@ -59,17 +59,24 @@ func writeTerminalPacket(ctx context.Context, conn *websocket.Conn, packet []byt
 }
 
 func runTerminal(parent context.Context, conn *websocket.Conn, session string, secret []byte, allowed func() bool, start TerminalStarter) error {
+	return runTerminalMode(parent, conn, session, secret, terminal.ModeStandard, allowed, start)
+}
+
+// The elevated mode is an isolated endpoint primitive, not a network entry
+// point. Only a future independently authorized privileged helper may use it.
+// The ordinary agent always calls runTerminal with standard mode.
+func runTerminalMode(parent context.Context, conn *websocket.Conn, session string, secret []byte, mode terminal.Mode, allowed func() bool, start TerminalStarter) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if ctx.Err() != nil || !allowed() {
 		return errors.New("terminal permission denied")
 	}
-	in, err := terminal.NewStream(secret, session, terminal.BrowserToAgent, false)
+	in, err := terminal.NewModeStream(secret, session, terminal.BrowserToAgent, false, mode)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := terminal.NewStream(secret, session, terminal.AgentToBrowser, true)
+	out, err := terminal.NewModeStream(secret, session, terminal.AgentToBrowser, true, mode)
 	if err != nil {
 		return err
 	}

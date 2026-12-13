@@ -352,3 +352,30 @@ by network or GUI handlers. No task, service, IPC endpoint or elevation
 mechanism is introduced. Full mode-bound negotiation/proof, independent
 privileged consent, protected helper installation/updates, cleanup and
 physical acceptance remain mandatory before activation.
+
+### Mode-bound cryptography and privileged trust boundary
+
+Standard mode preserves the deployed v1 cryptographic transcript. Elevated
+mode adds the literal /elevated after allmy.terminal.v1 in every directional
+HKDF and Ready HMAC context. Both Go and browser independently reject invalid
+explicit modes. The shared endpoint has a mode-aware internal primitive;
+the existing network-facing agent still calls the standard-only entry.
+Tests use synthetic processes to prove that standard Ready cannot start an
+elevated endpoint and that matching proof and permission withdrawal preserve
+cleanup. This does not yet authorize privileged remote access.
+
+Important: mode-separated keys are not a local privilege boundary. The
+ordinary agent must not receive the elevated session secret, privileged
+credentials, or a local RPC that directly accepts arbitrary shell input.
+The proposed helper must authenticate the server and its own separately
+authorized enrollment independently, with OS-protected configuration and
+credential storage. A minimal outbound HTTPS/WSS helper is preferable to
+trusting user-writable IPC messages; it would use the existing server origin
+and no additional listening port. The server must bind privileged admission
+to the same device, operator login and a separate helper generation; it must
+not deliver elevated offers or secrets on the standard agent connection.
+The normal GUI may present state and request local Stop, but cannot authorize
+an elevated session by itself. Enrollment, helper transport, OS-protected
+installation, update contract and revocation must be implemented and tested
+before enabling the elevated mode. No privileged transport or service is
+registered in this increment.

@@ -76,6 +76,11 @@ func (f *fakeTerminal) Close() error {
 
 func endpointSocket(t *testing.T, ctx context.Context, secret []byte, allowed func() bool, start TerminalStarter) (*websocket.Conn, <-chan error) {
 	t.Helper()
+	return endpointModeSocket(t, ctx, secret, terminal.ModeStandard, allowed, start)
+}
+
+func endpointModeSocket(t *testing.T, ctx context.Context, secret []byte, mode terminal.Mode, allowed func() bool, start TerminalStarter) (*websocket.Conn, <-chan error) {
+	t.Helper()
 	result := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -87,7 +92,7 @@ func endpointSocket(t *testing.T, ctx context.Context, secret []byte, allowed fu
 			return
 		}
 		defer conn.CloseNow()
-		result <- runTerminal(ctx, conn, testToken(32), secret, allowed, start)
+		result <- runTerminalMode(ctx, conn, testToken(32), secret, mode, allowed, start)
 	}))
 	t.Cleanup(server.Close)
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{
@@ -258,5 +263,73 @@ func TestTerminalEndpointPermissionWithdrawal(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("blocked input prevented cleanup")
+	}
+}
+
+func TestElevatedEndpointRejectsStandardProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	secret := bytes.Repeat([]byte{4}, terminal.SecretSize)
+	var started atomic.Bool
+	conn, result := endpointModeSocket(t, ctx, secret, terminal.ModeElevated, func() bool { return true }, func(context.Context, uint16, uint16) (TerminalProcess, error) {
+		started.Store(true)
+		return newFakeTerminal(false), nil
+	})
+	send, _ := endpointStreams(t, secret)
+	endpointSend(t, ctx, conn, send, terminal.Ready, nil)
+	select {
+	case err := <-result:
+		if err == nil || started.Load() {
+			t.Fatal("standard proof launched an elevated endpoint")
+		}
+	case <-ctx.Done():
+		t.Fatal("cross-mode proof was not rejected")
+	}
+}
+
+func TestElevatedEndpointProofAndCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	secret := bytes.Repeat([]byte{5}, terminal.SecretSize)
+	var allowed atomic.Bool
+	allowed.Store(true)
+	p := newFakeTerminal(true)
+	var started atomic.Bool
+	conn, result := endpointModeSocket(t, ctx, secret, terminal.ModeElevated, allowed.Load, func(context.Context, uint16, uint16) (TerminalProcess, error) {
+		started.Store(true)
+		return p, nil
+	})
+	send, err := terminal.NewModeStream(secret, testToken(32), terminal.BrowserToAgent, true, terminal.ModeElevated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer send.Close()
+	recv, err := terminal.NewModeStream(secret, testToken(32), terminal.AgentToBrowser, false, terminal.ModeElevated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recv.Close()
+	if started.Load() {
+		t.Fatal("endpoint started before proof")
+	}
+	endpointSend(t, ctx, conn, send, terminal.Ready, nil)
+	endpointReceive(t, ctx, conn, recv, terminal.Ready)
+	if !started.Load() {
+		t.Fatal("matching proof did not start fixture")
+	}
+	endpointSend(t, ctx, conn, send, terminal.Input, []byte("fixture input"))
+	select {
+	case <-p.input:
+	case <-ctx.Done():
+		t.Fatal("input not delivered")
+	}
+	allowed.Store(false)
+	select {
+	case err := <-result:
+		if err == nil || p.closeCount.Load() != 1 {
+			t.Fatalf("elevated fixture cleanup: %v, closes=%d", err, p.closeCount.Load())
+		}
+	case <-ctx.Done():
+		t.Fatal("elevated fixture did not stop")
 	}
 }

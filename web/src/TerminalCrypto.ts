@@ -40,13 +40,17 @@ function nonce(sequence: bigint) {
   return bytes;
 }
 
-export async function createTerminalCrypto(code: string, session: string) {
+export type TerminalMode = "standard" | "elevated";
+
+export async function createTerminalCrypto(code: string, session: string, mode: TerminalMode = "standard") {
+  if (mode !== "standard" && mode !== "elevated") return invalid();
+  const protocol = mode === "elevated" ? TERMINAL_PROTOCOL + "/elevated" : TERMINAL_PROTOCOL;
   canonical(session, 32);
   const secret = canonical(code, 16);
   const salt = encoder.encode(session);
   const derive = (label: string) => ({name: "HKDF", hash: "SHA-256", salt, info: encoder.encode(label)});
   async function direction(material: CryptoKey, label: string, usage: "encrypt" | "decrypt") {
-    const prefix = TERMINAL_PROTOCOL + "/" + label;
+    const prefix = protocol + "/" + label;
     const key = await crypto.subtle.deriveKey(derive(prefix + "/aes-256-gcm"), material,
       {name: "AES-GCM", length: 256}, false, [usage]);
     const proofKey = await crypto.subtle.deriveKey(derive(prefix + "/ready/hmac-sha256"), material,

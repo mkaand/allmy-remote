@@ -263,3 +263,14 @@ handle/pidfd after Stop. These tests do not claim Linux containment of
 processes that deliberately escape the private session or change credentials.
 Blocked native I/O, physical tray behavior, lock policy and unattended update
 installation remain acceptance gates; no production configuration is changed.
+
+### Final security review: admission and trusted proxy
+
+Desktop and terminal coordinators now use the opposing hub's BusyDevice
+predicate under the registry lock. A cancelled record may disappear before
+socket workers exit; the hub retains exclusion through that draining interval.
+This is server-side socket lifetime exclusion, not proof of native process
+cleanup. Native agents still serialize handlers through their exclusive worker.
+Independent trusted-proxy tests cover explicit enablement, exact Host and
+Origin, single forwarded HTTPS protocol, trusted peer address, cookie and
+ignored external identity headers. Production enablement is still disabled.

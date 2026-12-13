@@ -573,10 +573,5 @@ func (m *mediaCoordinator) attachViewer(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *mediaCoordinator) busyLocked(device string) bool {
-	for _, rec := range m.records {
-		if rec.session.Binding.Device == device && !ended(rec.session) {
-			return true
-		}
-	}
-	return false
+	return m.hub.BusyDevice(device)
 }

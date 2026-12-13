@@ -539,13 +539,7 @@ func (m *terminalCoordinator) attachViewer(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-// busyLocked conservatively includes reserved and active records. The hub also
-// independently counts draining pairs until their socket workers exit.
+// busyLocked retains exclusion until the hub releases the old socket pair.
 func (m *terminalCoordinator) busyLocked(device string) bool {
-	for _, rec := range m.records {
-		if rec.session.Binding.Device == device && !ended(rec.session) {
-			return true
-		}
-	}
-	return false
+	return m.hub.BusyDevice(device)
 }

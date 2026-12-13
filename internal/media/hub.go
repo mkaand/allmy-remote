@@ -227,3 +227,16 @@ func (h *Hub) Close() {
 	h.mu.Unlock()
 	h.workers.Wait()
 }
+
+// BusyDevice includes reserved, attached and draining pairs. The caller
+// serializes cross-feature admission under its device registry lock.
+func (h *Hub) BusyDevice(device string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.pairs {
+		if p.session.Binding.Device == device {
+			return true
+		}
+	}
+	return false
+}

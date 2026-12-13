@@ -364,7 +364,7 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 }
 
 func (u *nativeUI) openPreview() {
-	if u.preview != nil || u.exiting || u.remotePrompt {
+	if u.preview != nil || u.exiting || u.remotePrompt || u.terminalActive != nil || u.helper.busy() {
 		return
 	}
 	if !alert(u.hwnd, "Capture the primary display for a local preview? The image stays in this process and is never sent or saved. Close, minimize or Stop ends capture.", true) {
@@ -377,7 +377,7 @@ func (u *nativeUI) openPreview() {
 // A red tray status and Stop menu replace the old foreground window.
 // Desktop/session safety gates remain.
 func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
-	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
+	if run == nil || parent.Err() != nil || u.preview != nil || u.terminalActive != nil || u.helper.busy() || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
 		writeRemoteDiagnostic(u.path, "remote_preview_gate_unavailable")
 		return
 	}
@@ -392,7 +392,7 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 			alert(u.hwnd, message, false)
 		}
 	}
-	if parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
+	if parent.Err() != nil || u.preview != nil || u.terminalActive != nil || u.helper.busy() || u.exiting || !localDesktop() {
 		warn("Active unlocked local console required.")
 		return
 	}

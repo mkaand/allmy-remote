@@ -57,7 +57,7 @@ func (u *nativeUI) dispatchRemoteOffer() {
 	if offer == nil {
 		return
 	}
-	if !offer.request.Secure() || u.remotePrompt || u.preview != nil || u.exiting || offer.ctx.Err() != nil || !u.busy || u.cancel == nil || !u.state.Valid() {
+	if !offer.request.Secure() || u.remotePrompt || u.preview != nil || u.terminalActive != nil || u.helper.busy() || u.exiting || offer.ctx.Err() != nil || !u.busy || u.cancel == nil || !u.state.Valid() {
 		close(offer.done)
 		return
 	}

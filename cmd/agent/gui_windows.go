@@ -123,6 +123,8 @@ type nativeUI struct {
 	terminalReconnect bool
 	terminalOffer     *windowsTerminalOffer // protected by mu
 	terminalActive    *windowsTerminalOffer // UI thread only
+
+	helper helperUIBridge
 }
 
 var currentUI *nativeUI
@@ -257,6 +259,10 @@ func (u *nativeUI) notify(action uintptr, text string) bool {
 		icon = u.remoteIcon
 		text = "Remote terminal active - right-click to stop"
 	}
+	if u.helper.indicator {
+		icon = u.remoteIcon
+		text = "Elevated terminal active - right-click to stop"
+	}
 	d := trayData{Window: u.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: icon}
 	d.Size = uint32(unsafe.Sizeof(d))
 	v, _ := windows.UTF16FromString("AllMy Remote " + versionLabel() + " - " + text)
@@ -273,7 +279,7 @@ func (u *nativeUI) report(text string) {
 	setText(u.status, text)
 	u.repaint()
 	if u.tray {
-		if !u.notify(1, text) && u.terminalActive != nil {
+		if !u.notify(1, text) && (u.terminalActive != nil || u.helper.indicator) {
 			// If the local Stop affordance disappears, cancel immediately
 			// and show the window. Keep the lifecycle busy until cleanup.
 			u.tray = false
@@ -300,7 +306,7 @@ func (u *nativeUI) refresh() {
 	enable(u.pair, !u.busy && !u.hasState)
 	enable(u.connect, !u.busy && paired)
 	enable(u.stop, u.busy && u.cancel != nil && !u.exiting)
-	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
+	enable(u.unpair, !u.busy && u.hasState && u.preview == nil && !u.helper.busy() && !u.helper.attached())
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
 	enable(u.autoUpdateButton, !u.exiting)
@@ -410,6 +416,11 @@ func (u *nativeUI) quit() {
 	u.terminalReconnect = false
 	u.stopWindowsUpdatePolling()
 	u.stopPreview()
+	u.helper.stop()
+	if u.helper.attached() {
+		u.stopWork()
+		return
+	}
 	if u.preview != nil {
 		return
 	}
@@ -442,7 +453,7 @@ func (u *nativeUI) command(id int) {
 	case idExit:
 		u.quit()
 	case idUnpair:
-		if u.busy || u.preview != nil || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
+		if u.busy || u.preview != nil || u.helper.busy() || u.helper.attached() || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
 			return
 		}
 		if err := setStartup(false); err != nil {
@@ -520,7 +531,7 @@ func (u *nativeUI) menu() {
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
 	appendItem(idStopView, "Stop remote view", !u.remoteViewing())
-	appendItem(idStopTerminal, "Stop remote terminal", u.terminalActive == nil)
+	appendItem(idStopTerminal, "Stop remote terminal", u.terminalActive == nil && !u.helper.busy())
 	appendItem(idExit, "Exit", false)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
@@ -588,6 +599,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.windowsUpdateTick()
 				return 0
 			}
+		case wmHelperIPC:
+			u.dispatchElevatedIPC()
+			return 0
 		case wmTerminal:
 			u.dispatchTerminalOffer()
 			return 0
@@ -603,6 +617,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			u.event = uiEvent{}
 			u.mu.Unlock()
 			if e.done {
+				u.helper.stop()
 				u.stopPreview()
 				u.finishTerminalOffer()
 				u.busy, u.cancel = false, nil
@@ -619,7 +634,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				} else if wasPaired || !u.state.Valid() || e.message != "Disconnected." {
 					u.report(e.message)
 				}
-			} else if e.message != "" && u.cancel != nil && u.terminalActive == nil {
+			} else if e.message != "" && u.cancel != nil && u.terminalActive == nil && !u.helper.busy() {
 				u.report(e.message)
 			}
 			return 0
@@ -628,6 +643,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.stopPreview()
 			}
 		case wmDestroy:
+			u.helper.forceClose()
 			u.stopPreview()
 			u.stopTerminal()
 			if u.tray {
@@ -703,6 +719,7 @@ func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	u := &nativeUI{path: path, instance: instance, icon: icon, font: font, dpi: int(dpi), remoteIcon: remoteIcon}
 	currentUI = u
 	defer func() {
+		u.helper.forceClose()
 		if u.preview != nil {
 			u.preview.cancel()
 			<-u.preview.done

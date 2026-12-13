@@ -487,9 +487,10 @@ static void desktop_remote_close(void) {
     if (indicator) app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
     desktop_set_status("Connected; presence active.");
 }
-static int desktop_terminal_open(void) {
+static int desktop_terminal_open_mode(int elevated) {
     if (remote_active || terminal_active) return 0;
     terminal_active = TRUE;
+    gtk_label_set_text(GTK_LABEL(terminal_notice), elevated ? "ELEVATED TERMINAL ACTIVE" : "REMOTE TERMINAL ACTIVE");
     gtk_widget_show(terminal_notice);
     gtk_widget_show(terminal_stop_button);
     if (!tray_ready()) {
@@ -499,12 +500,13 @@ static int desktop_terminal_open(void) {
     }
     gtk_widget_set_sensitive(menu_terminal_stop, TRUE);
     if (indicator) {
-        app_indicator_set_attention_icon_full(indicator, "dialog-error", "Remote terminal active");
+        app_indicator_set_attention_icon_full(indicator, "dialog-error", elevated ? "Elevated terminal active" : "Remote terminal active");
         app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ATTENTION);
     }
-    desktop_set_status("Connected; terminal active.");
+    desktop_set_status(elevated ? "Connected; elevated terminal active." : "Connected; terminal active.");
     return 1;
 }
+static int desktop_terminal_open(void) { return desktop_terminal_open_mode(0); }
 static void desktop_terminal_close(void) {
     if (!terminal_active) return;
     terminal_active = FALSE;

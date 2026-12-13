@@ -686,3 +686,7 @@ exercise invalid handles; a real named-pipe positive identity test is
 still required. The stream tests use in-memory pipes, not a production
 listener. Neither platform has a registered native IPC endpoint, UI
 thread integration, or active service/task from this increment.
+
+### Local GUI IPC integration boundary
+
+The native GUI now consumes a trusted-launcher-supplied authenticated stream via the bounded IPC client. Its UI-thread bridge reserves the slot before ACK, uses the native terminal indicator and Stop path, and holds a known generation on transport loss. Windows capture admission also rejects a locally active standard terminal. Both update gates reject an attached helper until it has withdrawn and the GUI has observed idle. The Windows attach method and GTK attach event are internal integration points, not an activated launcher. No endpoint discovery, task/service registration, credential transfer, elevated runtime entry point, or public capability is enabled by this change. The trusted OS launcher, protected endpoints, idle-update quiescence/rearm, failure recovery and physical acceptance remain required.

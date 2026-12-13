@@ -85,7 +85,7 @@ func (u *nativeUI) dispatchTerminalOffer() {
 		return
 	}
 	if offer.ctx.Err() != nil || u.exiting || u.terminalReconnect || !u.busy || u.cancel == nil ||
-		!u.state.Valid() || !u.terminalEnabled || !loadWindowsTerminal(u.state) || u.preview != nil ||
+		!u.state.Valid() || !u.terminalEnabled || !loadWindowsTerminal(u.state) || u.preview != nil || u.helper.busy() ||
 		!localConsoleSession() || !u.tray || u.remoteIcon == 0 {
 		offer.cancel()
 		return
@@ -103,6 +103,7 @@ func (u *nativeUI) dispatchTerminalOffer() {
 }
 
 func (u *nativeUI) stopTerminal() {
+	u.helper.stop()
 	u.mu.Lock()
 	offer := u.terminalOffer
 	u.mu.Unlock()

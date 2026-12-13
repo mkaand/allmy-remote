@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"testing"
+
+	"github.com/mkaand/allmy-remote/internal/agent"
 )
 
 func TestWindowsTerminalDefersUpdateUntilCleanup(t *testing.T) {
@@ -35,5 +37,28 @@ func TestWindowsTerminalDefersUpdateUntilCleanup(t *testing.T) {
 	u.terminalReconnect = false
 	if !u.idleForWindowsUpdate() {
 		t.Fatal("cleaned terminal prevented update")
+	}
+}
+
+func TestWindowsHelperDefersUpdateUntilConfirmedCleanup(t *testing.T) {
+	u := &nativeUI{}
+	u.helper.status = agent.HelperLocalStatus{Generation: 1, Pending: true}
+	if u.idleForWindowsUpdate() {
+		t.Fatal("pending helper allowed update")
+	}
+	u.helper.status = agent.HelperLocalStatus{Generation: 1, Stopping: true}
+	u.helper.failed = true
+	if u.idleForWindowsUpdate() {
+		t.Fatal("lost helper cleanup allowed update")
+	}
+	u.helper.status = agent.HelperLocalStatus{}
+	u.helper.failed = false
+	u.helper.events = make(chan helperUIEvent, 1)
+	if u.idleForWindowsUpdate() {
+		t.Fatal("armed helper allowed update handoff")
+	}
+	u.helper.events = nil
+	if !u.idleForWindowsUpdate() {
+		t.Fatal("cleaned helper prevented update")
 	}
 }

@@ -433,3 +433,22 @@ shell. Separate OS-protected consent/credential storage, helper-side
 execution, native cleanup acknowledgement across distinct processes,
 signed distribution, dashboard UI and physical tests remain mandatory.
 The schema 6 migration and v0.2.1 publication transition remain unperformed.
+
+### Isolated helper runtime end-to-end
+
+The helper client can now establish its independent TLS control connection,
+receive only elevated offers, validate an explicitly elevated approval,
+attach using its own credential, and run the mode-bound endpoint with a
+synthetic terminal process. It fails closed on non-loopback origins, denied
+local permission, control failure, overlapping offers and invalid modes;
+one worker is joined on cancellation. A synthetic TLS integration test
+exercises proof-before-start, resize, encrypted echo and helper-only
+revocation/cleanup. Elevated records also pin the original standard agent
+connection, not merely its device ID, so reconnect cannot inherit a session.
+
+This is deliberately an isolated integration primitive, not a privileged
+installation or production execution path. Native process containment,
+protected credential storage and consent, cross-process cleanup
+acknowledgement, updater coordination, production route admission and
+v0.2.1 release migration remain open. No machine configuration or TPM
+policy is changed.

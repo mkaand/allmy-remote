@@ -38,6 +38,7 @@ type terminalCoordinator struct {
 type terminalRecord struct {
 	session       media.Session
 	mode          terminal.Mode
+	standard      *deviceConnection
 	login         [32]byte
 	deadline      time.Time
 	delivered     bool
@@ -136,7 +137,7 @@ func (m *terminalCoordinator) connectionLocked(b media.Binding) *deviceConnectio
 // generations. Elevated sessions also require a live standard device.
 func (m *terminalCoordinator) recordConnectionLocked(ctx context.Context, rec *terminalRecord) *deviceConnection {
 	if rec.mode == terminal.ModeElevated {
-		if m.helper == nil {
+		if m.helper == nil || rec.standard == nil || m.auth.devices.active[rec.session.Binding.Device] != rec.standard {
 			return nil
 		}
 		return m.helper.connectionLocked(ctx, rec.session.Binding)
@@ -395,7 +396,11 @@ func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("terminal ref=%s stage=request_accepted", media.DiagnosticRef(s.ID))
-	m.records[s.ID] = &terminalRecord{session: s, mode: mode, login: hash, deadline: d.now().Add(media.ConsentTTL), sessionSecret: code}
+	rec := &terminalRecord{session: s, mode: mode, login: hash, deadline: d.now().Add(media.ConsentTTL), sessionSecret: code}
+	if mode == terminal.ModeElevated {
+		rec.standard = d.active[input.Device]
+	}
+	m.records[s.ID] = rec
 	response := map[string]string{"session": s.ID}
 	if mode == terminal.ModeElevated {
 		response["mode"] = string(mode)
@@ -480,7 +485,11 @@ func (m *terminalCoordinator) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	rec.approved, rec.viewerTicket = true, tickets.Viewer
 	log.Printf("terminal ref=%s stage=approved", media.DiagnosticRef(input.Session))
-	writeJSON(w, 200, map[string]string{"session": input.Session, "ticket": tickets.Agent})
+	response := map[string]string{"session": input.Session, "ticket": tickets.Agent}
+	if rec.mode == terminal.ModeElevated {
+		response["mode"] = string(rec.mode)
+	}
+	writeJSON(w, 200, response)
 }
 
 func (m *terminalCoordinator) stopAgent(w http.ResponseWriter, r *http.Request) {

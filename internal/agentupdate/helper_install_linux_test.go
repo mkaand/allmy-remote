@@ -1,0 +1,77 @@
+//go:build linux
+
+package agentupdate
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestProtectedLinuxHelperExecutable(t *testing.T) {
+	m, pub, priv := helperFixture(t)
+	raw, sig := signedHelperFixture(t, m, priv)
+	v, err := VerifyHelperRelease(raw, sig, pub, m.Version, m.Revision, m.ServerSequence, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
+		if VerifyInstalledLinuxHelper(v) == nil {
+			t.Fatal("ordinary caller passed privileged preflight")
+		}
+		return
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	path := filepath.Join(dir, v.binary.Name)
+	write := func(data string, mode os.FileMode) {
+		t.Helper()
+		_ = os.Remove(path)
+		if err := os.WriteFile(path, []byte(data), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func() {
+		t.Helper()
+		if verifyLinuxHelperAt(fd, v) == nil {
+			t.Fatal("unsafe installed helper accepted")
+		}
+	}
+	reject()
+	write("linux fixture", 0700)
+	if err := verifyLinuxHelperAt(fd, v); err != nil {
+		t.Fatal(err)
+	}
+	write("linux fixture", 0755)
+	reject()
+	write("linux fixture", 0777)
+	reject()
+	write("wrong fixture", 0700)
+	reject()
+	write("linux fixture", 0700)
+	if err := os.Link(path, filepath.Join(dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other", path); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	write("linux fixture", 0700)
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+}

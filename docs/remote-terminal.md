@@ -499,3 +499,25 @@ provisioning and physical acceptance. No installer, task, service, elevation
 prompt, production transport, registry write or TPM change is performed by
 this increment. Executable path and directory ACLs, active-console SID,
 native cleanup and signed distribution remain activation gates.
+
+### Separate signed privileged-helper payload contract
+
+The ordinary agent update package and its exact binary set remain unchanged.
+A separate helper manifest is signed with the pinned release trust key and
+uses the distinct allmy.remote.terminal-helper.v1 purpose. It contains
+exact stable version, revision, server sequence and exactly two platform
+binary descriptors. The privileged installer must supply the independently
+verified expected release identity; ordinary package manifests and helper
+manifests are not interchangeable. The offline assembly script verifies
+exact input files, BUILD-INFO, sequence and checksums before signing.
+Tests use synthetic inert inputs and ephemeral signing keys.
+
+Linux executable preflight verifies the fixed /usr/local/libexec helper
+through root-owned, non-writable, non-symlink parent directories and the
+same open regular file with root ownership, one hard link, exact 0700
+mode and signed size/hash. This preflight does not install or execute a
+binary. Windows executable ACL/path verification and both platform
+provisioning and update commit boundaries are still required. No helper
+artifact is included in the public release or installed by this increment;
+production runtime, service/task registration and local consent remain
+disabled pending completion and acceptance.

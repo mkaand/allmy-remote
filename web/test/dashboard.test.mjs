@@ -229,6 +229,10 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     await page.reload();
     await page.getByText("AllMy Remote · v0.2.0-preview.123", {exact:true}).waitFor();
     await page.unroute("**/api/v1/version");
+    await page.route("**/api/v1/version", route => route.fulfill({status: 200, json: {version: "0.2.1"}}));
+    await page.reload();
+    await page.getByText("AllMy Remote · v0.2.1", {exact:true}).waitFor();
+    await page.unroute("**/api/v1/version");
     await page.route("**/api/v1/version", route => route.fulfill({status: 503, json: {}}));
     await page.reload();
     await page.getByText("AllMy Remote · Version unavailable", {exact:true}).waitFor();

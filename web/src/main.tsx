@@ -373,7 +373,7 @@ function App() {
     const controller = new AbortController();
     void api.version(controller.signal).then(({version}) => {
       if (controller.signal.aborted) return;
-      setServerVersion(/^\d+\.\d+\.\d+-preview\.[1-9]\d*$/.test(version)
+      setServerVersion(/^(?:0\.2\.[1-9]\d*|\d+\.\d+\.\d+-preview\.[1-9]\d*)$/.test(version)
         ? "v" + version : version === "development" ? "Development build" : "Version unavailable");
     }).catch(() => {
       if (!controller.signal.aborted) setServerVersion("Version unavailable");

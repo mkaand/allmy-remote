@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sys
 
+from release_version import read_version
+
 PLATFORMS = {
     "windows": ("windows/amd64", ("allmy-agent.exe", "allmy-remote.exe")),
     "linux": ("linux/amd64", ("allmy-agent", "allmy-remote", "allmy-credential-broker")),
@@ -42,6 +44,6 @@ def verify(root, version, revision):
 
 
 if __name__ == "__main__":
-    version = "v0.2.0-preview." + os.environ["GITHUB_RUN_NUMBER"] + "." + os.environ["GITHUB_RUN_ATTEMPT"]
+    version = "v" + read_version()
     print(json.dumps(verify(Path(sys.argv[1]), version, os.environ["GITHUB_SHA"]),
                      indent=2, sort_keys=True))

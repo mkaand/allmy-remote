@@ -4,6 +4,7 @@ import json
 import pathlib
 import sys
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 from publish_preview import (MANIFEST_TYPES, manifest_identity, publish_aliases,
                              previous_sequence, IMAGE, Registry, push_staging)
 from verify_release import SOURCE, check_image, expected, require_classic_store
+from release_version import read_version
 
 REV = "a" * 40
 ID = "sha256:" + "b" * 64
@@ -45,6 +47,19 @@ class PublicationTests(unittest.TestCase):
                 expected(REV, seq)
         with self.assertRaises(RuntimeError):
             expected("master", "66")
+
+    def test_canonical_version_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "VERSION"
+            for value in (b"0.2.1\n", b"0.2.10\n"):
+                path.write_bytes(value)
+                self.assertEqual(read_version(path), value[:-1].decode("ascii"))
+            for value in (b"0.2.0\n", b"v0.2.1\n", b"0.2.01\n",
+                          b"0.2.1-preview.1\n", b"0.2.1\n\n", b"0.2.1",
+                          b"0.2.18446744073709551616\n"):
+                path.write_bytes(value)
+                with self.assertRaises(RuntimeError):
+                    read_version(path)
 
     def test_stable_server_identity(self):
         stable = expected(REV, "209", "0.2.1")

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from prepare_agent_release import ASSETS, REVISION, release_kind
+from release_version import read_version
 from publish_preview import current_master
 from verify_agent_set import require
 
@@ -95,7 +96,7 @@ def main():
     require(os.environ.get("GITHUB_EVENT_NAME") == "push" and
             os.environ.get("GITHUB_REF") == "refs/heads/master" and
             os.environ.get("GITHUB_REPOSITORY") == REPO, "Unauthorized agent publication")
-    version = "v0.2.0-preview." + os.environ["GITHUB_RUN_NUMBER"] + "." + os.environ["GITHUB_RUN_ATTEMPT"]
+    version = "v" + read_version()
     publish(Path(os.environ["AGENT_RELEASE_DIR"]), version, os.environ["GITHUB_SHA"])
 
 

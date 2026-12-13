@@ -88,7 +88,7 @@ jobs:
       - name: Container build
         run: |
           docker build --platform linux/amd64 --provenance=false --sbom=false \
-            --build-arg RELEASE_VERSION="0.2.0-preview.$GITHUB_RUN_NUMBER" \
+            --build-arg RELEASE_VERSION="$(python3 scripts/release_version.py)" \
             --build-arg RELEASE_REVISION="$GITHUB_SHA" \
             --build-arg RELEASE_SEQUENCE="$GITHUB_RUN_NUMBER" -t allmy-remote:ci .
       - name: Container smoke test
@@ -120,14 +120,14 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
         with:
-          name: allmy-remote-tested-server
+          name: allmy-remote-tested-server-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/server-image/server.tar
             ${{ runner.temp }}/server-image/image-id.txt
             ${{ runner.temp }}/server-image/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
+          overwrite: false
 
   windows-agent:
     name: Windows agent checks
@@ -150,7 +150,8 @@ jobs:
         run: go test -mod=readonly ./internal/capture -run '^$' -bench '^BenchmarkEncode$' -benchtime=100ms -benchmem
       - name: Agent build
         run: |
-          $version = "0.2.0-preview.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          $version = python scripts/release_version.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -mod=readonly -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent.exe ./cmd/agent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -mod=readonly -trimpath -ldflags="-s -w -H=windowsgui -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote.exe ./cmd/agent
@@ -166,7 +167,7 @@ jobs:
           @("version=v$version", "revision=$env:GITHUB_SHA", "platform=windows/amd64") | Set-Content -Encoding ascii BUILD-INFO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: allmy-agent-windows-x64-preview
+          name: allmy-agent-windows-x64-attempt-${{ github.run_attempt }}
           path: |
             allmy-agent.exe
             allmy-remote.exe
@@ -216,7 +217,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git status --porcelain >/dev/null
-          version="0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          version="$(python3 scripts/release_version.py)"
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.agentVersion=$version" -o allmy-agent ./cmd/agent
           test "$(./allmy-agent --version)" = "v$version"
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=readonly -tags linuxdesktop -trimpath -ldflags="-s -w -X main.guiBuild=1 -X main.agentVersion=$version" -o allmy-remote ./cmd/agent
@@ -227,7 +228,7 @@ jobs:
           printf 'version=v%s\nrevision=%s\nplatform=linux/amd64\n' "$version" "$GITHUB_SHA" > BUILD-INFO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: allmy-agent-linux-x64-preview
+          name: allmy-agent-linux-x64-attempt-${{ github.run_attempt }}
           path: |
             allmy-agent
             allmy-remote
@@ -255,13 +256,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-windows-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-linux-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/agent-set/linux"
           python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" > "$RUNNER_TEMP/agent-release.json"
           cat "$RUNNER_TEMP/agent-release.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: allmy-agent-release-manifest
+          name: allmy-agent-release-manifest-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/agent-release.json
           if-no-files-found: error
           retention-days: 7
@@ -297,13 +298,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version="$(python3 scripts/release_version.py)"
           bundle="$RUNNER_TEMP/linux-installer"
           mkdir -p "$bundle"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$bundle"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-linux-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$bundle"
           cd "$bundle"
           sha256sum --strict -c SHA256SUMS
           grep -qx "revision=$GITHUB_SHA" BUILD-INFO
-          grep -qx "version=v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" BUILD-INFO
+          grep -qx "version=v$version" BUILD-INFO
           grep -qx 'platform=linux/amd64' BUILD-INFO
           cd "$GITHUB_WORKSPACE"
           bash deploy/linux/build-portal-backport.sh "$bundle"
@@ -315,13 +317,13 @@ jobs:
           sha256sum INSTALL-SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: allmy-remote-linux-installer
+          name: allmy-remote-linux-installer-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/linux-installer/
           if-no-files-found: error
           retention-days: 7
 
   publish-preview:
-    name: Publish verified GHCR preview
+    name: Publish verified GHCR release
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
     needs: [core, windows-agent, linux-agent, agent-release-set, linux-installer]
     runs-on: ubuntu-24.04
@@ -343,7 +345,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tested-server"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-remote-tested-server --dir "$RUNNER_TEMP/tested-server"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-remote-tested-server-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/tested-server"
           cd "$RUNNER_TEMP/tested-server"
           sha256sum -c SHA256SUMS
           docker load -i server.tar
@@ -376,8 +378,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/agent-set/windows" "$RUNNER_TEMP/agent-set/linux"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-windows-x64-preview --dir "$RUNNER_TEMP/agent-set/windows"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name allmy-agent-linux-x64-preview --dir "$RUNNER_TEMP/agent-set/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-windows-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/agent-set/windows"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-agent-linux-x64-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/agent-set/linux"
           python3 scripts/verify_agent_set.py "$RUNNER_TEMP/agent-set" >/dev/null
       - name: Sign complete release with pinned key
         env:
@@ -400,7 +402,7 @@ jobs:
           openssl pkey -pubin -inform DER -in "$keydir/public.der" -out "$keydir/public.pem"
           python3 scripts/prepare_agent_release.py \
             --root "$RUNNER_TEMP/agent-set" --output "$RUNNER_TEMP/signed-agent-release" \
-            --version "v0.2.0-preview.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA" \
+            --version "v$(python3 scripts/release_version.py)" --revision "$GITHUB_SHA" \
             --min-server "$GITHUB_RUN_NUMBER" --max-server "$GITHUB_RUN_NUMBER" \
             --signing-key "$keydir/private.pem" --public-key "$keydir/public.pem"
       - name: Publish verified draft, then make public

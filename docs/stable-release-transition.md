@@ -63,3 +63,25 @@ No new public version has been published. Installed readers still require
 a reviewed transition; this is not permission to modify live devices.
 The binary-set schema is unchanged; a protected helper must be separately
 verified and included in the reviewed installation/update contract.
+
+## Canonical build version and CI artifact isolation
+
+The root VERSION file is the public version source (currently 0.2.1).
+All release builds, image/runtime identity verification, agent-set
+verification, Linux installer assembly and signed publication read that
+same checked-out source. Change VERSION once per intended public release;
+failed CI does not advance it. The dashboard accepts both old preview
+identities and canonical stable versions.
+
+The workflow downloads artifacts from the exact run ID and the current
+run attempt only. Every server, Windows, Linux, release-set and installer
+artifact has an attempt-qualified internal name. A partial rerun cannot
+silently combine an old successful binary with a new attempt. If a
+required artifact is missing, rerun all jobs. This does not change public
+version numbering or the existing internal registry discovery alias.
+
+No production publication or installed-reader migration has been performed.
+The branch remains draft. Before merging, verify the stable build pipeline,
+complete privileged-helper installation/activation gates, and obtain
+approval for the one-time installed-reader transition. No stable release
+is to be published from an incomplete privileged-helper implementation.

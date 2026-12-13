@@ -7,6 +7,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from release_version import read_version
+
 REPO = "mkaand/allmy-remote"
 SOURCE = "https://github.com/" + REPO
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -49,7 +51,7 @@ def expected(revision, sequence, version=None):
 
 
 def ci_identity():
-    return expected(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_NUMBER"])
+    return expected(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_NUMBER"], read_version())
 
 
 def check_image(obj, identity):

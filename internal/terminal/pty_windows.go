@@ -93,6 +93,12 @@ func administratorEnvironment(systemDir string) []uint16 {
 		"WINDIR=" + root + "\x00\x00"))
 }
 
+// WindowsAdministratorIdentity verifies the local elevated interactive token.
+// It does not grant elevation or authorize remote access.
+func WindowsAdministratorIdentity() error {
+	return windowsTerminalIdentity(true)
+}
+
 func ordinaryWindowsUser() error {
 	return windowsTerminalIdentity(false)
 }

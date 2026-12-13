@@ -479,3 +479,23 @@ protected credential storage, executable/ACL verification, local
 enrollment consent and active-console identity, native containment and
 signed installer/update integration remain required before enabling a
 real privileged helper.
+
+### Windows protected helper credential prerequisite
+
+The candidate credential reader uses a fixed 64-bit HKLM key, never
+HKCU. It requires an already elevated interactive administrator whose SID
+matches the provisioned identity. The actual open key must have a protected
+DACL with exactly SYSTEM and Administrators full access and a trusted
+owner. Other ACEs, inherited/unprotected or null DACLs and user ownership
+fail closed. A bounded binary DPAPI payload is bound to origin, device and
+user SID; plaintext, incorrect bindings and tampering are rejected.
+
+Current-user DPAPI is not isolation from the ordinary process of that same
+user if the encrypted blob leaks. The restrictive ACL is indispensable.
+CI exercises synthetic security descriptors and real DPAPI encryption and
+decryption without creating a machine registry key. The actual key creation
+and effective ordinary-user denial require separately verified installer
+provisioning and physical acceptance. No installer, task, service, elevation
+prompt, production transport, registry write or TPM change is performed by
+this increment. Executable path and directory ACLs, active-console SID,
+native cleanup and signed distribution remain activation gates.

@@ -51,12 +51,15 @@ class PublicationTests(unittest.TestCase):
     def test_canonical_version_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "VERSION"
-            for value in (b"0.2.1\n", b"0.2.10\n"):
+            for value, expected_version in (
+                    (b"0.2.1\n", "0.2.1"), (b"0.2.10\n", "0.2.10"),
+                    (b"0.2.1\r\n", "0.2.1"), (b"0.2.10\r\n", "0.2.10")):
                 path.write_bytes(value)
-                self.assertEqual(read_version(path), value[:-1].decode("ascii"))
+                self.assertEqual(read_version(path), expected_version)
             for value in (b"0.2.0\n", b"v0.2.1\n", b"0.2.01\n",
                           b"0.2.1-preview.1\n", b"0.2.1\n\n", b"0.2.1",
-                          b"0.2.18446744073709551616\n"):
+                          b"0.2.18446744073709551616\n", b"0.2.1\r",
+                          b"0.2.1\r\n\r\n", b"0.2.1 \r\n", b"\xef\xbb\xbf0.2.1\n"):
                 path.write_bytes(value)
                 with self.assertRaises(RuntimeError):
                     read_version(path)

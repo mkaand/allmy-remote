@@ -14,25 +14,12 @@ import (
 // It must additionally verify protected pipe ACLs, endpoint ownership and
 // the installed executable before using the peer for local UI control.
 func verifyHelperPipePeer(pipe, expectedProcess windows.Handle, clientPeer bool, principal string, session uint32, elevated bool) error {
-	if pipe == 0 || expectedProcess == 0 || session == 0 || !validHelperPrincipal(principal) {
+	if session == 0 || !validHelperPrincipal(principal) {
 		return ErrDenied
 	}
-	kind, err := windows.GetFileType(pipe)
-	if err != nil || kind != windows.FILE_TYPE_PIPE {
-		return ErrDenied
-	}
-	var pid uint32
-	if clientPeer {
-		err = windows.GetNamedPipeClientProcessId(pipe, &pid)
-	} else {
-		err = windows.GetNamedPipeServerProcessId(pipe, &pid)
-	}
-	expectedPID, pidErr := windows.GetProcessId(expectedProcess)
-	if err != nil || pidErr != nil || pid == 0 || pid != expectedPID {
-		return ErrDenied
-	}
-	if result, err := windows.WaitForSingleObject(expectedProcess, 0); err != nil || result != uint32(windows.WAIT_TIMEOUT) {
-		return ErrDenied
+	pid, err := verifyHelperPipeProcess(pipe, expectedProcess, clientPeer)
+	if err != nil {
+		return err
 	}
 	var actualSession uint32
 	if windows.ProcessIdToSessionId(pid, &actualSession) != nil || actualSession != session ||
@@ -58,4 +45,30 @@ func verifyHelperPipePeer(pipe, expectedProcess windows.Handle, clientPeer bool,
 		return ErrDenied
 	}
 	return nil
+}
+
+// Kernel PID and pinned process lifetime are checked separately so the
+// real pipe boundary can be tested even on a non-interactive CI runner.
+func verifyHelperPipeProcess(pipe, expectedProcess windows.Handle, clientPeer bool) (uint32, error) {
+	if pipe == 0 || expectedProcess == 0 {
+		return 0, ErrDenied
+	}
+	kind, err := windows.GetFileType(pipe)
+	if err != nil || kind != windows.FILE_TYPE_PIPE {
+		return 0, ErrDenied
+	}
+	var pid uint32
+	if clientPeer {
+		err = windows.GetNamedPipeClientProcessId(pipe, &pid)
+	} else {
+		err = windows.GetNamedPipeServerProcessId(pipe, &pid)
+	}
+	expectedPID, pidErr := windows.GetProcessId(expectedProcess)
+	if err != nil || pidErr != nil || pid == 0 || pid != expectedPID {
+		return 0, ErrDenied
+	}
+	if result, err := windows.WaitForSingleObject(expectedProcess, 0); err != nil || result != uint32(windows.WAIT_TIMEOUT) {
+		return 0, ErrDenied
+	}
+	return pid, nil
 }

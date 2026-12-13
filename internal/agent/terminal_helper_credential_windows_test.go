@@ -46,6 +46,14 @@ func TestWindowsHelperCredentialDPAPIBinding(t *testing.T) {
 	}
 	sid := user.User.Sid.String()
 	state := TerminalHelperState{Origin: "https://example.invalid", Device: testToken(16), Credential: "th1." + testToken(32)}
+	encoded, err := encodeWindowsHelperCredential(state, sid)
+	if err != nil {
+		t.Fatal("native DPAPI encoder failed")
+	}
+	defer clear(encoded)
+	if got, err := decodeWindowsHelperCredential(encoded, state.Origin, state.Device, sid); err != nil || got != state {
+		t.Fatal("native encoder roundtrip failed")
+	}
 	plain, err := json.Marshal(struct {
 		State TerminalHelperState `json:"state"`
 		SID   string              `json:"sid"`

@@ -22,30 +22,39 @@ func validHelperPrincipal(value string) bool {
 	return err == nil && uid != 0 && uid != 4294967295 && strconv.FormatUint(uid, 10) == value
 }
 
-func readNativeHelperConsent() (helperLocalConsent, error) {
+func readNativeHelperConsent() (consent helperLocalConsent, err error) {
+	err = withLinuxHelperConsentDirectory(func(fd int) error {
+		var readErr error
+		consent, readErr = readLinuxHelperConsentAt(fd)
+		return readErr
+	})
+	return consent, err
+}
+
+func withLinuxHelperConsentDirectory(action func(int) error) error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
-		return helperLocalConsent{}, errHelperConsent
+		return errHelperConsent
 	}
 	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return helperLocalConsent{}, errHelperConsent
+		return errHelperConsent
 	}
 	defer func() { _ = unix.Close(fd) }()
 	if !protectedLinuxDirectory(fd, false) {
-		return helperLocalConsent{}, errHelperConsent
+		return errHelperConsent
 	}
 	for _, name := range strings.Split(strings.TrimPrefix(linuxHelperConsentDirectory, "/"), "/") {
 		next, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			return helperLocalConsent{}, errHelperConsent
+			return errHelperConsent
 		}
 		_ = unix.Close(fd)
 		fd = next
 		if !protectedLinuxDirectory(fd, false) {
-			return helperLocalConsent{}, errHelperConsent
+			return errHelperConsent
 		}
 	}
-	return readLinuxHelperConsentAt(fd)
+	return action(fd)
 }
 
 func readLinuxHelperConsentAt(dir int) (helperLocalConsent, error) {

@@ -595,3 +595,29 @@ Live login checks, real platform provisioning and Stop/ordinary consent
 revocation integration require physical acceptance. The isolated relay's
 elevated agent authorization also now uses the pinned standard connection
 record, rather than accepting any replacement ordinary connection.
+
+### Privileged first-provisioning and local permission withdrawal
+
+ProvisionNativeHelper is an unwired trusted local installer primitive.
+After explicit local elevated consent and separate enrollment, it checks
+the active principal/session and refuses an existing installation record.
+Linux uses fixed systemd-creds host+tpm2 encryption with PCR 7 and the
+helper-state credential name, verifies decryption in memory, and commits
+the separate 0400 encrypted blob before the root-only consent file. No
+plaintext persistent credential, host-only fallback or ordinary broker
+change is made. Linux file publication is non-replacing and serialized
+with a protected directory lock. Interrupted provisioning can leave an
+encrypted blob without consent; recovery must be explicit.
+
+Windows encodes and roundtrips the separate DPAPI state, creates a new
+HKLM key with a protected descriptor at creation, verifies that ACL,
+and writes/flushed the protected state before consent. No existing key
+is overwritten. The final binding is rechecked before permission commit.
+Local revoke removes only consent, retaining the separately protected
+credential; this is not server credential revocation or proof of native
+process cleanup. The caller/UI, service/task, real TPM/registry provisioning
+and runtime activation are not wired by this change. The new helper's
+TPM sealing candidate requires physical verification; OP-86 remains
+separate and the existing broker's policy is unchanged. Re-enabling
+after revocation and recovery of interrupted provisioning still need
+an explicitly reviewed transaction.

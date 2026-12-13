@@ -72,6 +72,23 @@ def manifest_descriptor(value, digest, *, require_platform=False):
                 and platform.get("architecture") == "amd64", "Docker manifest platform mismatch")
 
 
+def version_order(version, sequence):
+    """Public version and independent monotonic build sequence."""
+    require(isinstance(version, str) and type(sequence) is int
+            and SEQUENCE.fullmatch(str(sequence)), "Invalid version or sequence")
+    if version == "0.2.0-preview." + str(sequence):
+        return (0, sequence)
+    match = re.fullmatch(r"0[.]2[.]([1-9][0-9]{0,19})", version)
+    require(match is not None and int(match[1]) < 2**64, "Invalid version")
+    return (1, int(match[1]))
+
+
+def newer_release(candidate, current):
+    return (candidate["sequence"] > current["sequence"] and
+            version_order(candidate["version"], candidate["sequence"]) >
+            version_order(current["version"], current["sequence"]))
+
+
 def validate_release(value):
     require(isinstance(value, dict), "Invalid release")
     require(set(value) == {"digest", "config_digest", "local_image_id", "image_store", "revision", "version", "sequence"}, "Unexpected release fields")
@@ -82,7 +99,7 @@ def validate_release(value):
     require(isinstance(value["revision"], str) and REVISION.fullmatch(value["revision"]), "Invalid revision")
     sequence = value["sequence"]
     require(type(sequence) is int and SEQUENCE.fullmatch(str(sequence)), "Invalid sequence")
-    require(value["version"] == "0.2.0-preview." + str(sequence), "Invalid version")
+    version_order(value["version"], sequence)
     return value
 
 
@@ -161,7 +178,7 @@ class Store:
         validate_release(value["current"])
         if value["previous"] is not None:
             validate_release(value["previous"])
-            require(value["previous"]["sequence"] < value["current"]["sequence"], "Invalid previous release")
+            require(newer_release(value["current"], value["previous"]), "Invalid previous release")
         return value
 
     def rejects(self):
@@ -252,7 +269,7 @@ class Registry:
         self.bearer = None
 
     def get(self, tag):
-        require(tag == "preview" or valid_digest(tag) or re.fullmatch(r"sha-[0-9a-f]{40}|v0\.2\.0-preview\.[1-9][0-9]{0,14}", tag), "Invalid registry reference")
+        require(tag == "preview" or valid_digest(tag) or re.fullmatch(r"sha-[0-9a-f]{40}|v0\.2\.0-preview\.[1-9][0-9]{0,14}|v0\.2\.[1-9][0-9]{0,19}", tag), "Invalid registry reference")
         if self.bearer is None:
             query = urllib.parse.urlencode({"service": "ghcr.io", "scope": "repository:" + REPO + ":pull"})
             status, _, body = request("https://ghcr.io/token?" + query, limit=65536)
@@ -693,10 +710,10 @@ def recover(store, runtime):
     old = validate_release(previous["current"])
     if previous["previous"] is not None:
         older = validate_release(previous["previous"])
-        require(older["sequence"] < old["sequence"], "Invalid journal previous release")
+        require(newer_release(old, older), "Invalid journal previous release")
     candidate = validate_release(journal["candidate"])
     require(candidate["image_store"] == old["image_store"], "Journal image store mismatch")
-    require(candidate["sequence"] > old["sequence"], "Invalid transaction order")
+    require(newer_release(candidate, old), "Invalid transaction order")
     committed = {"current": candidate, "previous": old}
     current = store.current()
     require(current in (previous, committed), "Journal/state disagreement")
@@ -742,9 +759,10 @@ def update(store, runtime, check_only=False):
         return "UPDATE_AVAILABLE"
     require(len(rejected) < 128, "Rejected-release ledger full")
     require(len(store.pending_cleanup()) < 32, "Image cleanup queue full; operator review required")
-    candidate = runtime.candidate(discovered)
+    candidate = validate_release(runtime.candidate(discovered))
     require(candidate["image_store"] == current["image_store"], "Docker image store changed; bootstrap review required")
     require(candidate["sequence"] > max([current["sequence"], *rejected.values()]), "Non-increasing release sequence")
+    require(newer_release(candidate, current), "Non-increasing public version")
     require(candidate["revision"] != current["revision"], "Revision already accepted")
     # Track eligible verified pulls before later preflight checks. Never
     # delete an unverified or replayed image, or one sharing the active ID.

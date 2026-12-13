@@ -18,7 +18,7 @@ from verify_agent_set import PLATFORMS, require, verify
 MAX_BINARY = 64 * 1024 * 1024
 MAX_PACKAGE = 192 * 1024 * 1024
 MAX_MANIFEST = 64 * 1024
-VERSION = re.compile(r"v0[.]2[.]0-preview[.]([1-9][0-9]*)[.]([1-9][0-9]*)")
+VERSION = re.compile(r"v0[.]2[.](?:0-preview[.]([1-9][0-9]{0,19})[.]([1-9][0-9]{0,19})|([1-9][0-9]{0,19}))")
 REVISION = re.compile(r"[0-9a-f]{40}")
 ASSETS = {
     "windows": "allmy-agent-windows-amd64.zip",
@@ -33,13 +33,27 @@ def descriptor(path):
     return {"bytes": path.stat().st_size, "sha256": digest}
 
 
+def release_kind(version):
+    match = VERSION.fullmatch(version)
+    require(match is not None, "invalid release version")
+    if match[3] is not None:
+        require(int(match[3]) < 2**64, "invalid release version")
+        return "stable"
+    require(all(int(value) < 2**64 for value in match.groups()[:2]),
+            "invalid release version")
+    return "preview"
+
+
 def prepare(root, output, version, revision, min_server, max_server,
             signing_key, public_key):
     match = VERSION.fullmatch(version)
     require(match is not None and REVISION.fullmatch(revision) is not None,
             "invalid release identity")
-    require(0 < min_server <= max_server == int(match.group(1)) < 2**64
-            and 0 < int(match.group(2)) < 2**64, "invalid compatibility range")
+    kind = release_kind(version)
+    require(type(min_server) is int and type(max_server) is int
+            and 0 < min_server <= max_server < 2**64
+            and (kind == "stable" or max_server == int(match[1])),
+            "invalid compatibility range")
     require(not os.path.lexists(output), "release output already exists")
     require(output.parent.is_dir(), "release output parent missing")
     verified = verify(root, version, revision)

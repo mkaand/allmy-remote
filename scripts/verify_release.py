@@ -28,10 +28,23 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def expected(revision, sequence):
+def version_order(version, sequence):
+    require(isinstance(version, str) and type(sequence) is int
+            and SEQUENCE.fullmatch(str(sequence)), "Invalid version or sequence")
+    if version == "0.2.0-preview." + str(sequence):
+        return (0, sequence)
+    stable = re.fullmatch(r"0[.]2[.]([1-9][0-9]{0,19})", version)
+    require(stable is not None and int(stable[1]) < 2**64, "Invalid version")
+    return (1, int(stable[1]))
+
+
+def expected(revision, sequence, version=None):
     require(REVISION.fullmatch(revision), "Invalid revision")
     require(SEQUENCE.fullmatch(sequence), "Invalid release sequence")
-    return {"version": "0.2.0-preview." + sequence, "revision": revision,
+    if version is None:
+        version = "0.2.0-preview." + sequence
+    version_order(version, int(sequence))
+    return {"version": version, "revision": revision,
             "sequence": int(sequence), "expected_schema": 5}
 
 

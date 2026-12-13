@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from prepare_agent_release import ASSETS, VERSION, REVISION
+from prepare_agent_release import ASSETS, REVISION, release_kind
 from publish_preview import current_master
 from verify_agent_set import require
 
@@ -28,8 +28,10 @@ def release_view(tag):
 
 
 def verify_view(view, tag, expected, draft):
+    require(tag.startswith("agent-"), "Unexpected release tag")
+    prerelease = release_kind(tag[len("agent-"):]) == "preview"
     require(view.get("tagName") == tag and view.get("isDraft") is draft
-            and view.get("isPrerelease") is True,
+            and view.get("isPrerelease") is prerelease,
             "Unexpected release identity or publication state")
     assets = view.get("assets", [])
     require(len(assets) == len(expected) and
@@ -51,7 +53,8 @@ def verify_tag(tag, revision):
 
 
 def publish(directory, version, revision):
-    require(VERSION.fullmatch(version) and REVISION.fullmatch(revision), "Invalid publication identity")
+    prerelease = release_kind(version) == "preview"
+    require(REVISION.fullmatch(revision), "Invalid publication identity")
     require({p.name for p in directory.iterdir()} == NAMES, "Unexpected local assets")
     require(all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
             "Unsafe local release assets")
@@ -67,7 +70,8 @@ def publish(directory, version, revision):
        "-f", "ref=refs/tags/" + tag, "-f", "sha=" + revision)
     verify_tag(tag, revision)
     gh("release", "create", tag, *(str(directory / n) for n in sorted(NAMES)),
-       "--repo", REPO, "--verify-tag", "--target", revision, "--draft", "--prerelease",
+       "--repo", REPO, "--verify-tag", "--target", revision, "--draft",
+       *(["--prerelease"] if prerelease else []),
        "--latest=false", "--title", "AllMy Remote Agents " + version,
        "--notes", "Signed Windows and Linux amd64 agent release. Revision: " + revision)
     verify_view(release_view(tag), tag, expected, True)
@@ -80,7 +84,8 @@ def publish(directory, version, revision):
             require(digest(downloaded / name) == digest(directory / name), "Uploaded asset differs: " + name)
     verify_tag(tag, revision)
     master_guard(revision)
-    gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--prerelease", "--latest=false")
+    gh("release", "edit", tag, "--repo", REPO, "--draft=false",
+       "--prerelease=" + ("true" if prerelease else "false"), "--latest=false")
     verify_view(release_view(tag), tag, expected, False)
     verify_tag(tag, revision)
     print("AGENT_RELEASE_PUBLICATION PASS " + version + " " + revision)

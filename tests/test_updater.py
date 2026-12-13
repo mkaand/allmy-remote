@@ -247,6 +247,43 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsupported"):
             u.manifest(body, headers)
 
+    def test_stable_transition_and_version_replay(self):
+        stable = dict(self.new, version="0.2.1")
+        self.runtime.next = stable
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.store.current()["current"], stable)
+        for candidate in (release(70), dict(release(71), version="0.2.1")):
+            self.runtime.next = candidate
+            with self.assertRaisesRegex(RuntimeError, "Non-increasing public version"):
+                u.update(self.store, self.runtime)
+            self.assertFalse(self.store.journal.exists())
+            self.assertEqual(self.store.current()["current"], stable)
+        next_stable = dict(release(72), version="0.2.2")
+        self.runtime.next = next_stable
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.store.current()["current"], next_stable)
+        self.runtime.next = dict(release(73), version="0.2.1")
+        with self.assertRaisesRegex(RuntimeError, "Non-increasing public version"):
+            u.update(self.store, self.runtime)
+
+    def test_failed_first_stable_release_retains_legacy_identity(self):
+        stable = dict(self.new, version="0.2.1")
+        self.runtime.next = stable
+        self.runtime.fail_verify = True
+        self.assertEqual(u.update(self.store, self.runtime), "ROLLED_BACK")
+        self.assertEqual(self.store.current(), self.state)
+        self.assertEqual(self.store.rejects(), {stable["digest"]: stable["sequence"]})
+        self.assertEqual(self.runtime.running, self.old)
+
+    def test_stable_release_identity_validation(self):
+        for value in ("0.2.1", "0.2.10", "0.2.18446744073709551615"):
+            stable = dict(self.new, version=value)
+            self.assertEqual(u.validate_release(stable), stable)
+        for value in ("0.2.0", "v0.2.1", "0.2.01", "0.2.1-rc.1",
+                      "0.2.18446744073709551616", "0.2.0-preview.68"):
+            with self.assertRaisesRegex(RuntimeError, "Invalid version"):
+                u.validate_release(dict(self.new, version=value))
+
     def test_invalid_release(self):
         for field, value in (("sequence", True), ("digest", "preview"), ("revision", "master"), ("version", "development")):
             with self.assertRaises(RuntimeError):

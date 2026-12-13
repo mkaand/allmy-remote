@@ -42,6 +42,9 @@ class InstallerPolicy(unittest.TestCase):
             info.write_text("version=v0.2.0-preview.169.1\nrevision=" + "a" * 40 +
                             "\nplatform=linux/amd64\n")
             self.assertEqual(m.bundle_version(root), "v0.2.0-preview.169.1")
+            info.write_text("version=v0.2.1\nrevision=" + "a" * 40 +
+                            "\nplatform=linux/amd64\n")
+            self.assertEqual(m.bundle_version(root), "v0.2.1")
             info.write_text("version=development\nrevision=" + "a" * 40 +
                             "\nplatform=linux/amd64\n")
             with self.assertRaisesRegex(RuntimeError, "build identity"):
@@ -55,8 +58,12 @@ class InstallerPolicy(unittest.TestCase):
     def test_bootstrap_version_ordering(self):
         self.assertGreater(m.version_tuple("v0.2.0-preview.172.1"), m.version_tuple("v0.2.0-preview.155.1"))
         self.assertGreater(m.version_tuple("v0.2.0-preview.172.10"), m.version_tuple("v0.2.0-preview.172.2"))
-        with self.assertRaisesRegex(RuntimeError, "Invalid preview"):
-            m.version_tuple("development")
+        self.assertGreater(m.version_tuple("v0.2.1"), m.version_tuple("v0.2.0-preview.999999.99"))
+        self.assertGreater(m.version_tuple("v0.2.10"), m.version_tuple("v0.2.2"))
+        for value in ("development", "v0.2.01", "v0.2.1-rc.1",
+                      "v0.2.18446744073709551616"):
+            with self.assertRaises(RuntimeError):
+                m.version_tuple(value)
 
     def test_bootstrap_accepts_only_recorded_old_or_new(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(m, "protected"):

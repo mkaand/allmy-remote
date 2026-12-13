@@ -46,6 +46,14 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             expected("master", "66")
 
+    def test_stable_server_identity(self):
+        stable = expected(REV, "209", "0.2.1")
+        self.assertEqual(stable["version"], "0.2.1")
+        self.assertEqual(stable["sequence"], 209)
+        for version in ("0.2.0", "0.2.01", "v0.2.1", "0.2.0-preview.208"):
+            with self.assertRaises(RuntimeError):
+                expected(REV, "209", version)
+
     def test_image_contract(self):
         obj = {"Id": ID, "Os": "linux", "Architecture": "amd64", "Config": {
             "User": "65532:65532", "Entrypoint": ["/allmy-remote"], "Labels": {

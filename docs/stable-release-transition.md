@@ -40,3 +40,26 @@ a canonical stable server version with a separate positive sequence.
 Tests cover signature and category checks, old/new ordering and legacy
 compatibility. Publication, server updater and installed-reader migration
 are not yet changed. No release is authorized until these gates pass.
+
+## Host and publication compatibility implementation
+
+The host updater now validates stable public versions independently of
+the monotonic CI sequence, and requires both to advance. Its state and
+journal fields, schema-5 guard, digest verification, rejected sequence
+high-water mark and server rollback behavior remain unchanged. Regression
+tests cover the legacy-to-stable update, replay of equal/older public
+versions with higher CI sequences, and rollback of a failed first stable
+candidate. The existing internal registry discovery alias stays unchanged
+for this transition; it is not a public version number.
+
+The Linux installer now recognizes both version formats and orders stable
+versions above legacy versions. Signed agent assembly and release category
+validation accept stable versions with a separate server compatibility
+sequence. The image publication guard accepts both identity formats and
+rejects public version regression. These are code/test changes only:
+the workflow still constructs legacy build identities until the explicit
+release version source and mixed-attempt metadata checks are wired.
+No new public version has been published. Installed readers still require
+a reviewed transition; this is not permission to modify live devices.
+The binary-set schema is unchanged; a protected helper must be separately
+verified and included in the reviewed installation/update contract.

@@ -86,10 +86,12 @@ def verify_bundle(path, manifest_hash):
 def bundle_version(bundle):
     lines = (bundle / "BUILD-INFO").read_text(encoding="ascii").splitlines()
     require(len(lines) == 3 and
-            re.fullmatch(r"version=v0[.]2[.]0-preview[.][1-9][0-9]*[.][1-9][0-9]*", lines[0]) and
+            re.fullmatch(r"version=v0[.]2[.](?:0-preview[.][1-9][0-9]{0,19}[.][1-9][0-9]{0,19}|[1-9][0-9]{0,19})", lines[0]) and
             re.fullmatch(r"revision=[0-9a-f]{40}", lines[1]) and
             lines[2] == "platform=linux/amd64", "Invalid agent build identity")
-    return lines[0].split("=", 1)[1]
+    version = lines[0].split("=", 1)[1]
+    version_tuple(version)
+    return version
 
 def install_update_units(bundle, uid):
     for name in UPDATE_UNITS:
@@ -233,11 +235,16 @@ def install(args):
     print("INSTALL PASS. Launch AllMy Remote as the desktop user; pair and opt in locally.")
 
 def version_tuple(version):
-    match = re.fullmatch(r"v0[.]2[.]0-preview[.]([1-9][0-9]*)[.]([1-9][0-9]*)", version)
-    require(match is not None, "Invalid preview version")
+    stable = re.fullmatch(r"v0[.]2[.]([1-9][0-9]{0,19})", version)
+    if stable:
+        patch = int(stable[1])
+        require(patch < 2**64, "Stable version overflow")
+        return (1, patch, 0)
+    match = re.fullmatch(r"v0[.]2[.]0-preview[.]([1-9][0-9]{0,19})[.]([1-9][0-9]{0,19})", version)
+    require(match is not None, "Invalid preview or stable version")
     values = tuple(map(int, match.groups()))
     require(all(n < 2**64 for n in values), "Preview version overflow")
-    return values
+    return (0, *values)
 
 
 def atomic_record(path, data):

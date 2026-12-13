@@ -64,6 +64,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already exists"):
             self.assemble()
 
+    def test_stable_signed_release_uses_independent_server_sequence(self):
+        version = "v0.2.1"
+        for directory, _ in PLATFORMS.items():
+            info = self.artifacts / directory / "BUILD-INFO"
+            info.write_text(info.read_text(encoding="ascii").replace(VERSION, version),
+                            encoding="ascii")
+        manifest = prepare(self.artifacts, self.output, version, REVISION,
+                           209, 209, self.private, self.public)
+        self.assertEqual(manifest["version"], version)
+        self.assertEqual(manifest["min_server_sequence"], 209)
+        self.assertEqual(manifest["max_server_sequence"], 209)
+        self.assertEqual((self.output / "agent-release.json.sig").stat().st_size, 64)
+
     def test_corrupt_set_not_published(self):
         (self.artifacts / "linux" / "allmy-remote").write_bytes(b"changed")
         with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):

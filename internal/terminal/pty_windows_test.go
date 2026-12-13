@@ -3,11 +3,16 @@
 package terminal
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsPTYInteractive(t *testing.T) {
@@ -75,5 +80,62 @@ func TestWindowsPTYAuthorizationGate(t *testing.T) {
 	if s, err := StartWindowsPTY(context.Background(), 80, 24); err == nil {
 		_ = s.Close()
 		t.Fatal("noninteractive or elevated production terminal accepted")
+	}
+}
+
+
+func TestWindowsPTYStopChildProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s, err := startWindowsPTY(ctx, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	child := make(chan uint32, 1)
+	go func() {
+		scan := bufio.NewScanner(io.LimitReader(s, 256*1024))
+		pattern := regexp.MustCompile("ALLMY_CHILD=([0-9]+)")
+		for scan.Scan() {
+			if match := pattern.FindStringSubmatch(scan.Text()); match != nil {
+				pid, _ := strconv.ParseUint(match[1], 10, 32)
+				child <- uint32(pid)
+				// Continue draining during ConPTY shutdown.
+				_, _ = io.Copy(io.Discard, s)
+				return
+			}
+		}
+	}()
+	// Launch a harmless sleeping process in the shell's job. Split the
+	// marker so the echoed command line cannot match a PID.
+	command := "$p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; Write-Output ('ALLMY_'+'CHILD='+$p.Id)\r"
+	if _, err := s.Write([]byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	var pid uint32
+	select {
+	case pid = <-child:
+	case <-ctx.Done():
+		t.Fatal("child PID missing")
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("ConPTY Stop did not complete")
+	}
+	event, err := windows.WaitForSingleObject(handle, 5000)
+	if err != nil || event != windows.WAIT_OBJECT_0 {
+		t.Fatalf("terminal child still alive after Stop: %v", err)
 	}
 }

@@ -273,7 +273,13 @@ func (u *nativeUI) report(text string) {
 	setText(u.status, text)
 	u.repaint()
 	if u.tray {
-		u.notify(1, text)
+		if !u.notify(1, text) && u.terminalActive != nil {
+			// If the local Stop affordance disappears, cancel immediately
+			// and show the window. Keep the lifecycle busy until cleanup.
+			u.tray = false
+			u.stopTerminal()
+			show(u.hwnd, true)
+		}
 	}
 }
 

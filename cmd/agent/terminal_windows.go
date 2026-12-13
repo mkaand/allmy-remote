@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/mkaand/allmy-remote/internal/agent"
 	"github.com/mkaand/allmy-remote/internal/terminal"
@@ -60,8 +61,12 @@ func (u *nativeUI) handleTerminalOffer(control context.Context, request agent.Te
 	if ok == 0 {
 		return
 	}
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		return
+	case <-timer.C:
 		return
 	case state := <-offer.ready:
 		_ = request.Run(ctx, func() bool {

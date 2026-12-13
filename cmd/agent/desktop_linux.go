@@ -670,7 +670,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				updateDone, updateCtx, updateCancel = nil, nil, nil
 				pendingRecovery = result.pending || result.retryRecovery
 				eligible := result.pending || (result.prepared != nil && !cancelled && autoUpdateEnabled && loadLinuxAutoUpdate() && state.Valid() && state.Origin == result.origin)
-				if eligible && !quitting && remote == nil && terminalSession == nil && !terminalReconnect && (!busy || running) {
+				if eligible && interactiveUpdateIdle(quitting, terminalReconnect, busy && (!running || cancel == nil), remote != nil, terminalSession != nil) {
 					installResult = &result
 					restartMode = linuxRestartMode{hidden: C.desktop_visible() == 0, connect: running}
 					quit()

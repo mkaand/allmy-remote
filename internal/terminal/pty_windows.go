@@ -235,6 +235,7 @@ func (s *WindowsPTY) drain() {
 func (s *WindowsPTY) supervise() {
 	defer close(s.done)
 	defer s.cancel()
+	naturalExit := false
 	for s.ctx.Err() == nil {
 		event, err := windows.WaitForSingleObject(s.process, 100)
 		if err != nil {
@@ -242,6 +243,7 @@ func (s *WindowsPTY) supervise() {
 			break
 		}
 		if event == windows.WAIT_OBJECT_0 {
+			naturalExit = true
 			break
 		}
 	}
@@ -250,7 +252,7 @@ func (s *WindowsPTY) supervise() {
 	var code uint32
 	if err := windows.GetExitCodeProcess(s.process, &code); err != nil {
 		s.waitErr = errors.Join(s.waitErr, err)
-	} else if code != 259 {
+	} else if naturalExit || code != 259 {
 		s.exitCode = int(code)
 	}
 	if err := windows.TerminateJobObject(s.job, 1); err != nil {

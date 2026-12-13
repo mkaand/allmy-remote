@@ -248,3 +248,18 @@ The real dashboard bundle is tested against synthetic encrypted WSS peers in
 Chromium and WebKit, including both platform labels, live theme, typed input,
 resize, exclusivity and cleanup. Actual native end-to-end and production
 activation remain separate acceptance gates.
+
+### Lifecycle and update admission review
+
+Both native UI update paths share a fail-closed admission predicate for
+shutdown, capability reconnect, transition, desktop and terminal activity.
+Windows counts pending offers and active indicators independently; Linux
+retains the session marker until the terminal-ended event after native
+cleanup. Windows cancels an offer if the local tray Stop affordance cannot
+be updated and bounds UI offer delivery to 45 seconds. Tests cover all
+admission states and the Windows pending/active/draining/reconnect sequence.
+Native tests observe a harmless shell child through its exact process
+handle/pidfd after Stop. These tests do not claim Linux containment of
+processes that deliberately escape the private session or change credentials.
+Blocked native I/O, physical tray behavior, lock policy and unattended update
+installation remain acceptance gates; no production configuration is changed.

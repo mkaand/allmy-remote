@@ -28,7 +28,7 @@ type integrationTerminal struct {
 	once   sync.Once
 }
 
-func (p *integrationTerminal) Read(b []byte) (int, error) { return p.reader.Read(b) }
+func (p *integrationTerminal) Read(b []byte) (int, error)  { return p.reader.Read(b) }
 func (p *integrationTerminal) Write(b []byte) (int, error) { return p.writer.Write(b) }
 func (p *integrationTerminal) Resize(columns, rows uint16) error {
 	select {

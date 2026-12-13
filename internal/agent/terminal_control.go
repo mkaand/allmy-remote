@@ -28,7 +28,7 @@ type TerminalRequest struct {
 }
 
 func (r TerminalRequest) call(ctx context.Context, path string) (*http.Response, error) {
-	if !r.state.Valid() || r.client == nil || !token(r.offer.Session, 32) ||
+	if !r.state.Valid() || r.client == nil || !r.offer.Mode.StandardOnly() || !token(r.offer.Session, 32) ||
 		!token(r.offer.ConnectionKey, 32) || !token(r.offer.SessionSecret, terminal.SecretSize) {
 		return nil, errors.New("invalid terminal request")
 	}
@@ -65,7 +65,7 @@ func (r TerminalRequest) stop(ctx context.Context) {
 // authenticated browser Ready proof. The caller must cancel on local Stop
 // or opt-out and must keep allowed safe for concurrent reads.
 func (r TerminalRequest) Run(ctx context.Context, allowed func() bool, start TerminalStarter) error {
-	if r.used == nil || !r.used.CompareAndSwap(false, true) || allowed == nil || start == nil ||
+	if r.used == nil || !r.used.CompareAndSwap(false, true) || !r.offer.Mode.StandardOnly() || allowed == nil || start == nil ||
 		ctx.Err() != nil || !allowed() {
 		return errors.New("terminal permission denied")
 	}

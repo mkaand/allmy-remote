@@ -334,3 +334,21 @@ The first combined increment changes only the ordinary-user terminal login
 gate, adds native shutdown pressure regression tests and makes CI test names
 visible. Elevated helper, privileged authorization, mode negotiation and UI
 are not implemented by this increment.
+
+### Local elevated adapter increment (not network enabled)
+
+The standard-only network path rejects elevated and unknown modes before
+allocating a session and rejects non-standard offers. No elevated capability
+is advertised. Local adapters require an already privileged process: real
+and effective UID/GID zero on Ubuntu, with /root and a sanitized environment;
+or an elevated interactive Windows user token, not session zero or built-in
+service identities, with a fixed system-directory working directory.
+The ordinary-user adapters retain their privilege gates. Windows inherits
+the calling process environment; a future protected helper must establish
+a safe environment and verify the authorized administrator identity.
+
+The new native entry points are only exercised by local tests, not called
+by network or GUI handlers. No task, service, IPC endpoint or elevation
+mechanism is introduced. Full mode-bound negotiation/proof, independent
+privileged consent, protected helper installation/updates, cleanup and
+physical acceptance remain mandatory before activation.

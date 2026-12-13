@@ -153,7 +153,7 @@ func exchangeInteractive(ctx context.Context, conn *websocket.Conn, kind string,
 	if ack.TerminalOffer != nil {
 		o := ack.TerminalOffer
 		if !terminalNegotiated || kind != "heartbeat" || ack.Offer != nil ||
-			!token(o.Session, 32) || !token(o.ConnectionKey, 32) || !token(o.SessionSecret, terminal.SecretSize) {
+			!o.Mode.StandardOnly() || !token(o.Session, 32) || !token(o.ConnectionKey, 32) || !token(o.SessionSecret, terminal.SecretSize) {
 			return message{}, errors.New("invalid terminal offer")
 		}
 	}

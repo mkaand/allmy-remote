@@ -40,16 +40,28 @@ type WindowsPTY struct {
 	outputErr error
 }
 
-func ordinaryWindowsUser() error {
+func windowsTerminalIdentity(wantElevated bool) error {
 	var session, elevated, returned uint32
 	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil || session == 0 {
 		return errors.New("terminal requires an interactive Windows user")
 	}
 	if err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation,
-		(*byte)(unsafe.Pointer(&elevated)), 4, &returned); err != nil || returned != 4 || elevated != 0 {
-		return errors.New("terminal requires an unelevated Windows user")
+		(*byte)(unsafe.Pointer(&elevated)), 4, &returned); err != nil || returned != 4 || elevated > 1 ||
+		(elevated == 1) != wantElevated {
+		return errors.New("terminal privilege does not match requested identity")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || user == nil || user.User.Sid == nil ||
+		user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) ||
+		user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) ||
+		user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
+		return errors.New("terminal requires an interactive user identity")
 	}
 	return nil
+}
+
+func ordinaryWindowsUser() error {
+	return windowsTerminalIdentity(false)
 }
 
 func StartWindowsPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, error) {
@@ -59,10 +71,21 @@ func StartWindowsPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, er
 	return startWindowsPTY(ctx, columns, rows)
 }
 
-// startWindowsPTY contains the OS adapter; tests in a dedicated CI runner
-// may exercise its fixed shell even when the runner itself is elevated.
-// The production entry point always enforces ordinaryWindowsUser first.
+// StartWindowsAdministratorPTY is a local adapter for an already elevated
+// interactive user. It never requests UAC or creates a privileged endpoint.
+// Its future protected caller must establish authorization and a safe environment.
+func StartWindowsAdministratorPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, error) {
+	if err := windowsTerminalIdentity(true); err != nil {
+		return nil, err
+	}
+	return startWindowsPTYWithDirectory(ctx, columns, rows, true)
+}
+
 func startWindowsPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, error) {
+	return startWindowsPTYWithDirectory(ctx, columns, rows, false)
+}
+
+func startWindowsPTYWithDirectory(ctx context.Context, columns, rows uint16, elevated bool) (*WindowsPTY, error) {
 	if _, err := EncodeResize(columns, rows); err != nil {
 		return nil, err
 	}
@@ -82,9 +105,12 @@ func startWindowsPTY(ctx context.Context, columns, rows uint16) (*WindowsPTY, er
 	if err != nil {
 		return nil, err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+	home := dir
+	if !elevated {
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
 	}
 	cwd, err := windows.UTF16PtrFromString(home)
 	if err != nil {

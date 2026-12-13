@@ -147,3 +147,43 @@ func TestLinuxPTYShutdownUnderBackpressure(t *testing.T) {
 		return StartLinuxPTY(ctx, 80, 24)
 	}, "printf 'allmy-%s\\n' pressure; for ((i=0;i<512;i++)); do printf '%4096s\\n' x; done; sleep 30\r")
 }
+
+func TestLinuxRootPTYIdentity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
+		if s, err := StartLinuxRootPTY(ctx, 80, 24); err == nil {
+			_ = s.Close()
+			t.Fatal("root terminal accepted unprivileged caller")
+		}
+		return
+	}
+	t.Setenv("HOME", "/untrusted-home")
+	t.Setenv("PATH", "/untrusted-path")
+	s, err := StartLinuxRootPTY(ctx, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	output := make(chan string, 1)
+	go func() {
+		var buf strings.Builder
+		_, _ = io.Copy(&buf, io.LimitReader(s, 64*1024))
+		output <- buf.String()
+	}()
+	command := "printf 'ALLMY_ROOT=%s:%s:%s\\n' \"$(/usr/bin/id -u)\" \"$HOME\" \"$PWD\"; exit 0\r"
+	if _, err := s.Write([]byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-output:
+		if !strings.Contains(got, "ALLMY_ROOT=0:/root:/root") {
+			t.Fatalf("root identity/environment mismatch: %q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("root PTY output deadline")
+	}
+	if code, err := s.Wait(); code != 0 || err != nil {
+		t.Fatalf("root PTY exit: %d, %v", code, err)
+	}
+}

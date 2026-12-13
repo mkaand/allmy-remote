@@ -144,3 +144,42 @@ func TestWindowsPTYShutdownUnderBackpressure(t *testing.T) {
 		return startWindowsPTY(ctx, 80, 24)
 	}, "Write-Output ('allmy-'+'pressure'); for ($i=0; $i -lt 512; $i++) { [Console]::WriteLine(('x' * 4096)) }; Start-Sleep -Seconds 30\r")
 }
+
+func TestWindowsAdministratorPTYIdentity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if windowsTerminalIdentity(true) != nil {
+		if s, err := StartWindowsAdministratorPTY(ctx, 80, 24); err == nil {
+			_ = s.Close()
+			t.Fatal("administrator terminal accepted ineligible identity")
+		}
+		t.Log("administrator execution unavailable in this runner; rejection verified")
+		return
+	}
+	s, err := StartWindowsAdministratorPTY(ctx, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	output := make(chan string, 1)
+	go func() {
+		var buf strings.Builder
+		_, _ = io.Copy(&buf, io.LimitReader(s, 256*1024))
+		output <- buf.String()
+	}()
+	command := "$p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); Write-Output ('ALLMY_ADMIN='+$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); exit 0\r"
+	if _, err := s.Write([]byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-output:
+		if !strings.Contains(got, "ALLMY_ADMIN=True") {
+			t.Fatalf("administrator identity mismatch: %q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("administrator ConPTY output deadline")
+	}
+	if code, err := s.Wait(); code != 0 || err != nil {
+		t.Fatalf("administrator ConPTY exit: %d, %v", code, err)
+	}
+}

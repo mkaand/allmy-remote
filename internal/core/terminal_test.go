@@ -88,6 +88,19 @@ func TestTerminalLegacyControlDenied(t *testing.T) {
 	f.post(t, "/api/v1/terminal/request", map[string]string{"device": f.state.ID}, 409, nil)
 }
 
+func TestTerminalUnsupportedModeDenied(t *testing.T) {
+	f := newInteractiveFixture(t, true)
+	c := terminalControl(t, f, terminal.CombinedControlProtocol)
+	for _, mode := range []string{"elevated", "root", "administrator", "unknown"} {
+		f.post(t, "/api/v1/terminal/request", map[string]string{"device": f.state.ID, "mode": mode}, 409, nil)
+	}
+	ack := terminalControlExchange(t, c, "heartbeat")
+	if ack.TerminalOffer != nil {
+		t.Fatal("unsupported mode generated a terminal offer")
+	}
+	f.post(t, "/api/v1/terminal/request", map[string]string{"device": f.state.ID, "mode": "standard"}, 201, nil)
+}
+
 func TestTerminalAuthorizationLifecycle(t *testing.T) {
 	f := newInteractiveFixture(t, true)
 	c := terminalControl(t, f, terminal.CombinedControlProtocol)

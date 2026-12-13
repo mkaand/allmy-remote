@@ -312,7 +312,8 @@ type terminalInput struct {
 
 func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Device string `json:"device"`
+		Device string        `json:"device"`
+		Mode   terminal.Mode `json:"mode,omitempty"`
 	}
 	if !decodeRequest(w, r, &input) {
 		return
@@ -323,6 +324,11 @@ func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 	hash, ok := m.operatorLocked(r)
 	if !ok {
 		status(w, 403, "forbidden")
+		return
+	}
+	// Until privileged authorization exists, deny before allocating a session.
+	if !input.Mode.StandardOnly() {
+		status(w, 409, "terminal_mode_unavailable")
 		return
 	}
 	c := d.active[input.Device]

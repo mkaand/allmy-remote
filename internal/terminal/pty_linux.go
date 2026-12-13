@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LinuxPTY is a single ordinary-user Bash session. StartLinuxPTY must only
-// be called after the separate terminal authorization and proof gates.
+// LinuxPTY is a single Bash session. Native callers must enforce the
+// separate terminal authorization and proof gates before starting it.
 // Nothing in this package opens a network connection or starts on its own.
 type LinuxPTY struct {
 	master    *os.File
@@ -64,6 +64,19 @@ func StartLinuxPTY(ctx context.Context, columns, rows uint16) (*LinuxPTY, error)
 	if os.Getuid() == 0 || os.Geteuid() != os.Getuid() {
 		return nil, errors.New("terminal requires an ordinary non-root desktop user")
 	}
+	return startLinuxPTY(ctx, columns, rows, false)
+}
+
+// StartLinuxRootPTY is for a separately authorized, already-root local
+// process. It never elevates its caller or creates a privileged endpoint.
+func StartLinuxRootPTY(ctx context.Context, columns, rows uint16) (*LinuxPTY, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != 0 || os.Getegid() != 0 {
+		return nil, errors.New("root terminal requires an existing root process")
+	}
+	return startLinuxPTY(ctx, columns, rows, true)
+}
+
+func startLinuxPTY(ctx context.Context, columns, rows uint16, root bool) (*LinuxPTY, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -81,16 +94,23 @@ func StartLinuxPTY(ctx context.Context, columns, rows uint16) (*LinuxPTY, error)
 	defer slave.Close()
 	cmd := exec.Command("/bin/bash", "--noprofile", "--norc", "-i")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-	cmd.Dir, err = os.UserHomeDir()
-	if err != nil {
-		_ = master.Close()
-		return nil, err
-	}
-	// Keep the normal user environment, except explicitly set terminal type.
-	// Do not use caller-supplied shell paths, arguments or working directories.
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "TERM=") {
-			cmd.Env = append(cmd.Env, value)
+	if root {
+		cmd.Dir = "/root"
+		cmd.Env = []string{
+			"HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash",
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"LANG=C.UTF-8",
+		}
+	} else {
+		cmd.Dir, err = os.UserHomeDir()
+		if err != nil {
+			_ = master.Close()
+			return nil, err
+		}
+		for _, value := range os.Environ() {
+			if !strings.HasPrefix(value, "TERM=") {
+				cmd.Env = append(cmd.Env, value)
+			}
 		}
 	}
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")

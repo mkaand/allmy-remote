@@ -413,3 +413,23 @@ outside the fixture. The eventual durable migration and signed helper
 distribution must be coordinated with the stable version transition.
 Linux helper credential storage must also address OP-86's firmware/TPM
 recovery requirements; no silent change to the current PCR policy.
+
+### Isolated helper control and session admission
+
+The loopback TLS fixture now registers a dedicated helper WSS control
+protocol. It has a separate credential and generation in the same terminal
+coordinator, never populates ordinary device telemetry, and delivers elevated
+offers only to the authenticated helper. The existing terminal hub provides
+shared capacity and excludes concurrent standard/elevated requests. A live
+standard device is also required. The elevated grant explicitly identifies
+its mode. The helper credential and generation are rechecked at approval,
+attachment and coordinator sweep; helper revocation cancels the generation
+and its terminal pair. Ordinary agent credentials cannot approve elevated
+sessions even if given the connection key. No production route is registered.
+
+This increment tests actual TLS helper control and authorization using
+synthetic peers. It does not install a helper or expose a native elevated
+shell. Separate OS-protected consent/credential storage, helper-side
+execution, native cleanup acknowledgement across distinct processes,
+signed distribution, dashboard UI and physical tests remain mandatory.
+The schema 6 migration and v0.2.1 publication transition remain unperformed.

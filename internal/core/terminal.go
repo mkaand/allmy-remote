@@ -32,10 +32,12 @@ type terminalCoordinator struct {
 	window     time.Time
 	proxied    bool
 	attempts   int
+	helper     *helperEnrollment // isolated fixture only
 }
 
 type terminalRecord struct {
 	session       media.Session
+	mode          terminal.Mode
 	login         [32]byte
 	deadline      time.Time
 	delivered     bool
@@ -130,6 +132,18 @@ func (m *terminalCoordinator) connectionLocked(b media.Binding) *deviceConnectio
 	return c
 }
 
+// recordConnectionLocked separates helper generations from standard agent
+// generations. Elevated sessions also require a live standard device.
+func (m *terminalCoordinator) recordConnectionLocked(ctx context.Context, rec *terminalRecord) *deviceConnection {
+	if rec.mode == terminal.ModeElevated {
+		if m.helper == nil {
+			return nil
+		}
+		return m.helper.connectionLocked(ctx, rec.session.Binding)
+	}
+	return m.connectionLocked(rec.session.Binding)
+}
+
 func (m *terminalCoordinator) stopLocked(id string, rec *terminalRecord) {
 	_ = m.hub.StopViewer(id, rec.session.Binding.Operator)
 	rec.viewerTicket = ""
@@ -161,7 +175,7 @@ func (m *terminalCoordinator) validLocked(ctx context.Context, id string, rec *t
 		reason = "session_already_ended"
 	} else if !m.loginValidLocked(ctx, rec.login) {
 		reason = "operator_login_invalid_or_unavailable"
-	} else if m.connectionLocked(rec.session.Binding) == nil {
+	} else if m.recordConnectionLocked(ctx, rec) == nil {
 		reason = "device_control_unavailable"
 	}
 	if reason != "" {
@@ -209,13 +223,20 @@ func (m *terminalCoordinator) close() {
 }
 
 func (m *terminalCoordinator) offerLocked(id string, c *deviceConnection) *terminal.Offer {
+	return m.offerModeLocked(id, c, terminal.ModeStandard)
+}
+
+func (m *terminalCoordinator) offerModeLocked(id string, c *deviceConnection, mode terminal.Mode) *terminal.Offer {
 	ctx, cancel := context.WithTimeout(m.auth.devices.ctx, time.Second)
 	defer cancel()
 	for session, rec := range m.records {
-		if rec.session.Binding.Device == id && rec.session.Binding.Generation == c.terminalGeneration &&
+		if rec.mode == mode && rec.session.Binding.Device == id && rec.session.Binding.Generation == c.terminalGeneration &&
 			!rec.delivered && !rec.approved && m.validLocked(ctx, session, rec) {
 			rec.delivered = true
 			offer := &terminal.Offer{Session: session, ConnectionKey: c.terminalKey, SessionSecret: rec.sessionSecret}
+			if mode == terminal.ModeElevated {
+				offer.Mode = mode
+			}
 			rec.sessionSecret = ""
 			return offer
 		}
@@ -284,6 +305,9 @@ func (m *terminalCoordinator) agentLocked(r *http.Request, rec *terminalRecord, 
 	if rec == nil || len(r.Header.Values("Origin")) != 0 {
 		return false
 	}
+	if rec.mode == terminal.ModeElevated {
+		return m.helper != nil && m.helper.agentLocked(r, rec, keyRequired)
+	}
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
 		return false
@@ -326,14 +350,27 @@ func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		status(w, 403, "forbidden")
 		return
 	}
-	// Until privileged authorization exists, deny before allocating a session.
-	if !input.Mode.StandardOnly() {
+	mode := terminal.ModeStandard
+	var c *deviceConnection
+	switch {
+	case input.Mode.StandardOnly():
+		c = d.active[input.Device]
+		if c == nil || c.terminalGeneration == 0 || m.connectionLocked(media.Binding{Device: input.Device, Generation: c.terminalGeneration}) == nil {
+			status(w, 409, "device_unavailable")
+			return
+		}
+	case input.Mode == terminal.ModeElevated && m.helper != nil:
+		mode = terminal.ModeElevated
+		entry := m.helper.active[input.Device]
+		if entry != nil {
+			c = m.helper.connectionLocked(r.Context(), media.Binding{Device: input.Device, Generation: entry.connection.terminalGeneration})
+		}
+		if c == nil {
+			status(w, 409, "terminal_mode_unavailable")
+			return
+		}
+	default:
 		status(w, 409, "terminal_mode_unavailable")
-		return
-	}
-	c := d.active[input.Device]
-	if c == nil || c.terminalGeneration == 0 || m.connectionLocked(media.Binding{Device: input.Device, Generation: c.terminalGeneration}) == nil {
-		status(w, 409, "device_unavailable")
 		return
 	}
 	// Terminal requires an explicitly negotiated capability. Do not let an
@@ -358,8 +395,11 @@ func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("terminal ref=%s stage=request_accepted", media.DiagnosticRef(s.ID))
-	m.records[s.ID] = &terminalRecord{session: s, login: hash, deadline: d.now().Add(media.ConsentTTL), sessionSecret: code}
+	m.records[s.ID] = &terminalRecord{session: s, mode: mode, login: hash, deadline: d.now().Add(media.ConsentTTL), sessionSecret: code}
 	response := map[string]string{"session": s.ID}
+	if mode == terminal.ModeElevated {
+		response["mode"] = string(mode)
+	}
 	if code != "" {
 		response["session_secret"] = code
 	}

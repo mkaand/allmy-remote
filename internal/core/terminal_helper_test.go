@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/mkaand/allmy-remote/internal/agent"
+	"github.com/mkaand/allmy-remote/internal/terminal"
 )
 
 func newHelperFixture(t *testing.T) *mediaFixture {
@@ -126,6 +129,18 @@ func TestTerminalHelperRoutesNotRegistered(t *testing.T) {
 	f.post(t, "/api/v1/terminal/helper/enroll", struct{}{}, 404, nil)
 	f.post(t, "/api/v1/terminal/helper/verify", struct{}{}, 404, nil)
 	f.post(t, "/api/v1/terminal/helper/revoke", struct{}{}, 404, nil)
+	req, err := http.NewRequest("GET", f.server.URL+"/api/v1/terminal/helper/channel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatal("ordinary Handler registered helper control")
+	}
 }
 
 // Persist only hashes, not the bearer token. Reopen the database, construct
@@ -188,4 +203,99 @@ func TestTerminalHelperCredentialPersistence(t *testing.T) {
 	if _, exists, err := h.credential(ctx, device); err != nil || exists {
 		t.Fatal("deleted device retained helper credential")
 	}
+}
+
+func TestIsolatedElevatedHelperControl(t *testing.T) {
+	f := newHelperFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	standard := terminalControl(t, f, terminal.ControlProtocol)
+	device := map[string]string{"device": f.state.ID}
+	request := map[string]string{"device": f.state.ID, "mode": "elevated"}
+	f.post(t, "/api/v1/terminal/request", request, 409, nil)
+	var grant map[string]string
+	// expires_at is numeric, so decode only the grant field.
+	var enrollment struct {
+		Grant string `json:"grant"`
+	}
+	f.post(t, "/api/v1/terminal/helper/grant", device, 201, &enrollment)
+	helper, err := agent.EnrollTerminalHelper(ctx, f.server.URL, enrollment.Grant, "windows", f.server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(credential, protocol string) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(f.server.URL, "https")+"/api/v1/terminal/helper/channel", &websocket.DialOptions{
+			HTTPClient: f.server.Client(),
+			HTTPHeader: http.Header{"Authorization": {"Bearer " + credential}},
+			Subprotocols: []string{protocol},
+		})
+	}
+	if c, _, err := dial(f.state.Credential, terminal.HelperControlProtocol); err == nil {
+		_ = c.CloseNow()
+		t.Fatal("standard credential authenticated as helper")
+	}
+	conn, _, err := dial(helper.Credential, terminal.HelperControlProtocol)
+	if err != nil || conn.Subprotocol() != terminal.HelperControlProtocol {
+		t.Fatal("helper control negotiation failed")
+	}
+	defer conn.CloseNow()
+	if ack := terminalControlExchange(t, conn, "hello"); ack.TerminalOffer != nil || ack.Offer != nil {
+		t.Fatal("unexpected hello offer")
+	}
+	if c, _, err := dial(helper.Credential, terminal.HelperControlProtocol); err == nil {
+		_ = c.CloseNow()
+		t.Fatal("duplicate helper connection accepted")
+	}
+	f.post(t, "/api/v1/terminal/request", request, 201, &grant)
+	id := grant["session"]
+	if grant["mode"] != "elevated" || len(id) != 43 || len(grant["session_secret"]) != 22 {
+		t.Fatal("invalid elevated grant")
+	}
+	f.post(t, "/api/v1/terminal/request", device, 409, nil)
+	time.Sleep(1100 * time.Millisecond)
+	if ack := terminalControlExchange(t, standard, "heartbeat"); ack.TerminalOffer != nil {
+		t.Fatal("elevated secret leaked to ordinary control")
+	}
+	ack := terminalControlExchange(t, conn, "heartbeat")
+	offer := ack.TerminalOffer
+	if offer == nil || offer.Mode != terminal.ModeElevated || offer.Session != id || offer.SessionSecret != grant["session_secret"] {
+		t.Fatal("helper did not receive elevated-only offer")
+	}
+	// Even possession of the helper's connection key does not turn an
+	// ordinary agent credential into the elevated identity.
+	terminalAgentPost(t, f, "/api/v1/terminal/approve", id, offer.ConnectionKey, 403, nil)
+	helperPost := func(path, key string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "POST", f.server.URL+path, strings.NewReader("{\"session\":\""+id+"\"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+helper.Credential)
+		req.Header.Set("X-AllMy-Terminal-Control-Key", key)
+		res, err := f.server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("helper approval: got %d want %d", res.StatusCode, want)
+		}
+	}
+	helperPost("/api/v1/terminal/approve", strings.Repeat("A", 43), 403)
+	helperPost("/api/v1/terminal/approve", offer.ConnectionKey, 200)
+	f.a.devices.mu.Lock()
+	rec := f.a.devices.terminal.records[id]
+	f.a.devices.mu.Unlock()
+	if rec == nil {
+		t.Fatal("missing elevated record")
+	}
+	f.post(t, "/api/v1/terminal/helper/revoke", device, 200, nil)
+	select {
+	case <-rec.session.Done:
+	case <-ctx.Done():
+		t.Fatal("helper revocation did not stop session")
+	}
+	f.post(t, "/api/v1/terminal/request", request, 409, nil)
+	helperPost("/api/v1/terminal/approve", offer.ConnectionKey, 403)
 }

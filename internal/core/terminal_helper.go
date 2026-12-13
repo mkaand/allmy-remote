@@ -26,6 +26,7 @@ type helperGrant struct {
 type helperEnrollment struct {
 	terminal *terminalCoordinator
 	grants   map[[32]byte]helperGrant
+	active   map[string]*helperConnection
 }
 
 // Proposed schema extension; NOT executed by OpenStore or the production
@@ -84,12 +85,15 @@ func newIsolatedHelperEnrollment(m *terminalCoordinator) *helperEnrollment {
 		return nil
 	}
 	return &helperEnrollment{
-		terminal: m, grants: make(map[[32]byte]helperGrant),
+		terminal: m, grants: make(map[[32]byte]helperGrant), active: make(map[string]*helperConnection),
 	}
 }
 
 func (h *helperEnrollment) register(mux *http.ServeMux) {
 	m := h.terminal
+	// Only called by the isolated TLS fixture, never by Handler.
+	m.helper = h
+	mux.HandleFunc("GET /api/v1/terminal/helper/channel", h.channel)
 	mux.HandleFunc("POST /api/v1/terminal/helper/grant", m.guard(h.issue))
 	mux.HandleFunc("POST /api/v1/terminal/helper/enroll", m.guard(h.enroll))
 	mux.HandleFunc("POST /api/v1/terminal/helper/verify", m.guard(h.verify))
@@ -274,6 +278,10 @@ func (h *helperEnrollment) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := h.deleteCredential(r.Context(), input.Device); err != nil {
 		status(w, 503, "helper_unavailable")
 		return
+	}
+	if entry := h.active[input.Device]; entry != nil {
+		entry.connection.cancel()
+		m.hub.StopConnection(input.Device, entry.connection.terminalGeneration)
 	}
 	for hash, grant := range h.grants {
 		if grant.device == input.Device {

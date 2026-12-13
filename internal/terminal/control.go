@@ -2,6 +2,7 @@ package terminal
 
 const ControlProtocol = "allmy.control.terminal.v1"
 const CombinedControlProtocol = "allmy.control.desktop-terminal.v1"
+const HelperControlProtocol = "allmy.control.terminal-helper.v1"
 
 // Mode names the requested terminal privilege. Only standard is currently
 // supported by the network protocol. Never fall back from elevated.

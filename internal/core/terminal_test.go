@@ -94,6 +94,8 @@ func TestTerminalUnsupportedModeDenied(t *testing.T) {
 	for _, mode := range []string{"elevated", "root", "administrator", "unknown"} {
 		f.post(t, "/api/v1/terminal/request", map[string]string{"device": f.state.ID, "mode": mode}, 409, nil)
 	}
+	// The control channel enforces a minimum one-second message interval.
+	time.Sleep(1100 * time.Millisecond)
 	ack := terminalControlExchange(t, c, "heartbeat")
 	if ack.TerminalOffer != nil {
 		t.Fatal("unsupported mode generated a terminal offer")

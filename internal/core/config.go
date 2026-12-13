@@ -13,11 +13,12 @@ import (
 
 // Config holds the local-only development listener settings.
 type Config struct {
-	Address        string
-	DataDir        string
-	Origin         string
-	TrustedProxyIP netip.Addr
-	MediaEnabled   bool
+	Address         string
+	DataDir         string
+	Origin          string
+	TrustedProxyIP  netip.Addr
+	MediaEnabled    bool
+	TerminalEnabled bool
 }
 
 // LoadConfig allows only loopback listeners unless explicitly overridden for
@@ -70,5 +71,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if mediaFlag == "true" && (!trusted.IsValid() || u.Scheme != "https" || media.IsolatedOrigin(origin)) {
 		return Config{}, fmt.Errorf("media requires a public HTTPS origin and an explicit trusted proxy")
 	}
-	return Config{Address: address, DataDir: dir, Origin: origin, TrustedProxyIP: trusted, MediaEnabled: mediaFlag == "true"}, nil
+	terminalFlag := strings.TrimSpace(getenv("ALLMY_TERMINAL_ENABLED"))
+	if terminalFlag != "" && terminalFlag != "true" && terminalFlag != "false" {
+		return Config{}, fmt.Errorf("invalid ALLMY_TERMINAL_ENABLED value")
+	}
+	if terminalFlag == "true" && (!trusted.IsValid() || u.Scheme != "https" || media.IsolatedOrigin(origin)) {
+		return Config{}, fmt.Errorf("terminal requires a public HTTPS origin and an explicit trusted proxy")
+	}
+	return Config{Address: address, DataDir: dir, Origin: origin, TrustedProxyIP: trusted, MediaEnabled: mediaFlag == "true", TerminalEnabled: terminalFlag == "true"}, nil
 }

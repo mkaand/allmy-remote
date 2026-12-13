@@ -97,6 +97,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.MediaEnabled && !enableProxiedMedia(auth) {
 		return errors.New("media configuration rejected")
 	}
+	if cfg.TerminalEnabled && !enableProxiedTerminal(auth) {
+		return errors.New("terminal configuration rejected")
+	}
 	if err := auth.close(ctx); err != nil {
 		return fmt.Errorf("expire old sessions: %w", err)
 	}

@@ -19,8 +19,8 @@ import (
 	"github.com/mkaand/allmy-remote/internal/terminal"
 )
 
-// terminalCoordinator is disabled by default. Only isolated tests construct it
-// in this increment. Records and admission share DeviceRegistry.mu.
+// terminalCoordinator is disabled by default and requires explicit startup
+// configuration outside isolated fixtures. Records and admission share DeviceRegistry.mu.
 type terminalCoordinator struct {
 	auth       *Auth
 	hub        *terminal.Hub
@@ -45,7 +45,7 @@ type terminalRecord struct {
 }
 
 // enableIsolatedTerminal must be called before constructing Handler and before
-// starting any device connections. No configuration or production route enables it.
+// starting any device connections. This loopback TLS path is test-only.
 func enableIsolatedTerminal(a *Auth) bool {
 	if a == nil || !media.IsolatedOrigin(a.origin) {
 		return false

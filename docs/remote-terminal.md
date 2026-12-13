@@ -274,3 +274,15 @@ cleanup. Native agents still serialize handlers through their exclusive worker.
 Independent trusted-proxy tests cover explicit enablement, exact Host and
 Origin, single forwarded HTTPS protocol, trusted peer address, cookie and
 ignored external identity headers. Production enablement is still disabled.
+
+### Release readiness: disabled-by-default startup gate and integrated TLS test
+
+`ALLMY_TERMINAL_ENABLED` is an independent boolean server startup gate, default
+false, requiring the same explicit public HTTPS origin and trusted reverse
+proxy boundary as media. It is not set in Compose, deployment, or production.
+A real agent control connection now participates in an integrated TLS fixture:
+server request, heartbeat offer, agent approval and role-bound attachments,
+mutual encrypted Ready, input/output and resize, device revocation and worker
+cleanup. The PTY in this fixture is a deterministic pipe substitute. Native
+PTY adapters have separate OS-specific tests; physical device, production
+proxy, unattended update and lock-policy acceptance are not implied.

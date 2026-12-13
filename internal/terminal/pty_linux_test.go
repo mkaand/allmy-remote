@@ -89,7 +89,6 @@ func TestLinuxPTYRootDenied(t *testing.T) {
 	}
 }
 
-
 // The test owns only its own ordinary-user PTY and a harmless sleeping child.
 // A pidfd observes the exact child identity, even if its PID is later reused.
 func TestLinuxPTYStopChildProcess(t *testing.T) {

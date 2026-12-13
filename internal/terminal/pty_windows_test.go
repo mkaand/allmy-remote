@@ -83,7 +83,6 @@ func TestWindowsPTYAuthorizationGate(t *testing.T) {
 	}
 }
 
-
 func TestWindowsPTYStopChildProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

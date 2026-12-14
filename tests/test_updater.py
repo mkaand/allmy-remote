@@ -637,6 +637,34 @@ class ComposeRegressionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.contract(cfg)
 
+    def test_standard_terminal_opt_in_is_pinned_and_helper_flag_forbidden(self):
+        cfg = copy.deepcopy(self.cfg)
+        env = cfg["services"]["server"]["environment"]
+        env.update(ALLMY_TERMINAL_ENABLED="true", ALLMY_TRUSTED_PROXY_IP="172.19.0.1",
+                   ALLMY_ORIGIN="https://remote.example.invalid")
+        enabled = self.contract(cfg)
+        env["ALLMY_TERMINAL_ENABLED"] = "false"
+        self.assertNotEqual(self.contract(cfg), enabled)
+        env["ALLMY_TERMINAL_ENABLED"] = "true"
+        for invalid in ("", "8.8.8.8", "192.0.2.1", "172.19.0.0/16"):
+            with self.subTest(proxy=invalid), self.assertRaises(RuntimeError):
+                env["ALLMY_TRUSTED_PROXY_IP"] = invalid
+                self.contract(cfg)
+        env["ALLMY_TRUSTED_PROXY_IP"] = "172.19.0.1"
+        for invalid in ("http://remote.example.invalid", "https://localhost",
+                        "https://127.0.0.1", "https://remote.example.invalid/path"):
+            with self.subTest(origin=invalid), self.assertRaises(RuntimeError):
+                env["ALLMY_ORIGIN"] = invalid
+                self.contract(cfg)
+        env["ALLMY_ORIGIN"] = "https://remote.example.invalid"
+        env["ALLMY_TERMINAL_ENABLED"] = "yes"
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+        env["ALLMY_TERMINAL_ENABLED"] = "true"
+        env["ALLMY_ELEVATED_TERMINAL_ENABLED"] = "true"
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+
     def test_real_fixture_rejects_unsafe_changes(self):
         mutations = (
             ("network name", lambda c: c["networks"]["default"].update(name="wrong")),
@@ -679,40 +707,47 @@ class ComposeRegressionTests(unittest.TestCase):
 
 
 
-class MediaHTTPContractTests(unittest.TestCase):
-    def test_disabled_and_enabled_media_probe_contract(self):
+class InteractiveHTTPContractTests(unittest.TestCase):
+    def test_independent_media_and_standard_terminal_probe_contract(self):
         from types import SimpleNamespace
         runtime = SimpleNamespace(port=u.PORT)
         current = release(96)
         csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        for enabled in (False, True):
-            expected = 403 if enabled else 404
-            calls = []
-            def fake_request(url, *, method="GET"):
-                path = u.urllib.parse.urlsplit(url).path
-                calls.append((method, path))
-                if path == "/health":
-                    return 200, {}, b'{"status":"ok"}'
-                if path == "/ready":
-                    return 200, {}, b'{"status":"ready"}'
-                if path == "/api/v1/version":
-                    return 200, {"Cache-Control": "no-store"}, json.dumps(u.identity(current)).encode()
-                if path in ("/api/v1/session", "/api/v1/devices"):
-                    return 401, {}, b""
-                if (method, path) in u.MEDIA:
-                    return expected, {}, b""
-                if (method, path) in u.TERMINAL:
-                    return 404, {}, b""
-                if path == "/":
-                    return 200, {"Content-Security-Policy": csp}, b""
-                raise AssertionError(path)
-            env = {"ALLMY_MEDIA_ENABLED": "true"} if enabled else {}
-            with patch.object(u, "request", fake_request):
-                u.Runtime.http(runtime, current, env)
-                self.assertTrue(all(route in calls for route in u.MEDIA + u.TERMINAL))
-                expected = 404 if enabled else 403
-                with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
-                    u.Runtime.http(runtime, current, env)
+        for media in (False, True):
+            for terminal in (False, True):
+                with self.subTest(media=media, terminal=terminal):
+                    codes = {route: 403 if media else 404 for route in u.MEDIA}
+                    codes.update({route: 403 if terminal else 404 for route in u.TERMINAL})
+                    codes.update({route: 404 for route in u.HELPER_TERMINAL})
+                    calls = []
+                    def fake_request(url, *, method="GET"):
+                        path = u.urllib.parse.urlsplit(url).path
+                        route = (method, path)
+                        calls.append(route)
+                        if path == "/health":
+                            return 200, {}, b'{"status":"ok"}'
+                        if path == "/ready":
+                            return 200, {}, b'{"status":"ready"}'
+                        if path == "/api/v1/version":
+                            return 200, {"Cache-Control": "no-store"}, json.dumps(u.identity(current)).encode()
+                        if path in ("/api/v1/session", "/api/v1/devices"):
+                            return 401, {}, b""
+                        if route in codes:
+                            return codes[route], {}, b""
+                        if path == "/":
+                            return 200, {"Content-Security-Policy": csp}, b""
+                        raise AssertionError(path)
+                    env = {"ALLMY_MEDIA_ENABLED": str(media).lower(),
+                           "ALLMY_TERMINAL_ENABLED": str(terminal).lower()}
+                    with patch.object(u, "request", fake_request):
+                        u.Runtime.http(runtime, current, env)
+                        self.assertTrue(all(route in calls for route in codes))
+                        for route in (u.MEDIA[0], u.TERMINAL[0], *u.HELPER_TERMINAL):
+                            original = codes[route]
+                            codes[route] = 404 if original == 403 else 403
+                            with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
+                                u.Runtime.http(runtime, current, env)
+                            codes[route] = original
 
 
 class SchemaSixDatabaseTests(unittest.TestCase):

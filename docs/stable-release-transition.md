@@ -82,9 +82,10 @@ version numbering or the existing internal registry discovery alias.
 
 No production publication or installed-reader migration has been performed.
 The branch remains draft. Before merging, verify the stable build pipeline,
-complete privileged-helper installation/activation gates, and obtain
-approval for the one-time installed-reader transition. No stable release
-is to be published from an incomplete privileged-helper implementation.
+complete the approved standard-terminal release gates, and obtain
+approval for the one-time installed-reader transition. Per the owner
+decision on 2026-12-14, the independent elevated launcher and activation
+are deferred; no elevated capability may be enabled in v0.2.1.
 
 ## Schema-6 candidate gate
 
@@ -105,3 +106,11 @@ Draft PR CI now exports the already smoke-tested, disposable server image alongs
 ## Public transport boundary
 
 The existing release policy is unchanged: helper enrollment and elevated runtime remain isolated-only. Proxied terminal coordinators explicitly reject helper registration, elevated admission and elevated record/agent authorization, in addition to the capability-advertisement restriction. Regression coverage verifies the absence of helper routes on the public-style handler and explicit elevated-mode denial even with an authenticated operator and trusted proxy headers. These tests do not activate terminal features on any installed host. The remaining first-stable cutover, physical acceptance and independent trusted launcher are not approved by a successful CI result.
+
+## Owner-approved v0.2.1 scope (2026-12-14)
+
+The first stable candidate proceeds with the existing Dashboard, normal-user Standard Terminal and Windows/Linux agent updates. Elevated Terminal activation, its real switch, protected launcher and physical elevated acceptance are deferred to a separate development block. Existing isolated-only research and regression coverage remain; no production helper registration, installation, signing, activation or consent change is in scope. Schema 6 remains the reviewed candidate schema (empty helper credential table alone does not grant authority). This scope approval is not merge, publication, deployment or device-maintenance approval.
+
+The schema-6 updater now recognizes the already implemented explicit standard-terminal server flag in the fingerprinted Compose contract, requiring the same trusted proxy and HTTPS boundary as media. Both flags remain independent and default disabled. Direct host-loopback probes require 403 for opted-in standard terminal routes, 404 for absent routes, and 404 for every helper route in all profiles. No example Compose setting is enabled. Any actual change to the pinned production environment requires separate approval.
+
+Remaining release gates: exact successful CI, reviewed disposable schema-5 to schema-6 migration and server recovery rehearsal, Windows and Linux ordinary-user physical acceptance with enrollment and preferences retained, explicit approval of immutable release staging and first stable cutover, and verified host updater state transition. The schema-5 publication guard remains in place until that separate transition is reviewed. No production changes are authorized here.

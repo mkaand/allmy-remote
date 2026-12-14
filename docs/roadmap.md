@@ -114,3 +114,7 @@ Responsive two-column/single-column device grid, active-session-only canvas, exp
 - Public release naming moves to v0.2.1, v0.2.2, v0.2.3, etc. See
   [stable release transition](stable-release-transition.md). No further
   preview-named public release; no publication until transition gates pass.
+
+## Current release scope (owner decision, 2026-12-14)
+
+v0.2.1: Dashboard, Standard Terminal (ordinary user), coordinated Windows/Linux agent updates and stable server transition. Elevated Terminal launcher/switch/activation are deferred to a separate block, not deleted or accepted. Existing isolated helper code is not a production feature. Preserve the disabled defaults, explicit local authorization and independent release/production approval gates. No new preview-numbered public releases.

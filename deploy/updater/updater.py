@@ -43,7 +43,11 @@ TERMINAL = (
     ("POST", "/api/v1/terminal/request"), ("POST", "/api/v1/terminal/status"),
     ("POST", "/api/v1/terminal/stop"), ("POST", "/api/v1/terminal/approve"),
     ("POST", "/api/v1/terminal/agent-stop"), ("GET", "/api/v1/terminal/agent"),
-    ("GET", "/api/v1/terminal/viewer"), ("POST", "/api/v1/terminal/helper/grant"),
+    ("GET", "/api/v1/terminal/viewer"),
+)
+
+HELPER_TERMINAL = (
+    ("POST", "/api/v1/terminal/helper/grant"),
     ("POST", "/api/v1/terminal/helper/enroll"), ("POST", "/api/v1/terminal/helper/verify"),
     ("POST", "/api/v1/terminal/helper/revoke"), ("GET", "/api/v1/terminal/helper/channel"),
 )
@@ -375,13 +379,15 @@ def compose_contract(cfg, project, port, volume, selected):
     require(set(s.get("networks", {})) == {"default"}, "Unexpected service network")
     require(s["networks"]["default"] in ({}, None), "Unexpected service network options")
     env = s.get("environment", {})
-    require(isinstance(env, dict) and set(env) <= {"ALLMY_DATA_DIR", "ALLMY_ORIGIN", "ALLMY_TRUSTED_PROXY_IP", "ALLMY_LISTEN", "ALLMY_ALLOW_NON_LOOPBACK", "ALLMY_MEDIA_ENABLED"}, "Unexpected Compose environment")
+    require(isinstance(env, dict) and set(env) <= {"ALLMY_DATA_DIR", "ALLMY_ORIGIN", "ALLMY_TRUSTED_PROXY_IP", "ALLMY_LISTEN", "ALLMY_ALLOW_NON_LOOPBACK", "ALLMY_MEDIA_ENABLED", "ALLMY_TERMINAL_ENABLED"}, "Unexpected Compose environment")
     require(env.get("ALLMY_DATA_DIR") == "/data/state" and isinstance(env.get("ALLMY_ORIGIN"), str), "Invalid Compose environment")
     require(all(isinstance(x, str) for x in env.values()), "Invalid environment value")
     require(env.get("ALLMY_LISTEN", "0.0.0.0:8080") == "0.0.0.0:8080" and env.get("ALLMY_ALLOW_NON_LOOPBACK", "true") == "true", "Listener drift")
     media = env.get("ALLMY_MEDIA_ENABLED", "false")
     require(media in ("true", "false"), "Invalid media setting")
-    if media == "true":
+    terminal = env.get("ALLMY_TERMINAL_ENABLED", "false")
+    require(terminal in ("true", "false"), "Invalid terminal setting")
+    if media == "true" or terminal == "true":
         try:
             proxy = ipaddress.ip_address(env.get("ALLMY_TRUSTED_PROXY_IP", ""))
             if isinstance(proxy, ipaddress.IPv6Address) and proxy.ipv4_mapped:
@@ -398,13 +404,13 @@ def compose_contract(cfg, project, port, volume, selected):
             private = any(proxy in ipaddress.ip_network(cidr) for cidr in
                           ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
             require("%" not in env["ALLMY_TRUSTED_PROXY_IP"] and (proxy.is_loopback or private),
-                    "Media requires a trusted private or loopback proxy")
+                    "Media or standard terminal requires a trusted private or loopback proxy")
             require(origin.scheme == "https" and bool(origin_host) and not loopback_origin
                     and origin.username is None and origin.password is None
                     and not origin.path and "?" not in env["ALLMY_ORIGIN"] and "#" not in env["ALLMY_ORIGIN"]
-                    and (origin.port is None or 1 <= origin.port <= 65535), "Media requires a non-loopback HTTPS origin")
+                    and (origin.port is None or 1 <= origin.port <= 65535), "Media or standard terminal requires a non-loopback HTTPS origin")
         except (ValueError, TypeError, KeyError) as exc:
-            raise RuntimeError("Invalid media proxy or origin") from exc
+            raise RuntimeError("Invalid media or terminal proxy or origin") from exc
     normalized = json.loads(canonical(cfg))
     normalized["services"]["server"]["image"] = "<accepted-image>"
     # Treat absent and explicitly inherited null fields identically across CLI
@@ -672,9 +678,13 @@ class Runtime:
         media_status = 403 if env.get("ALLMY_MEDIA_ENABLED") == "true" else 404
         for method, path in MEDIA:
             check(method, path, media_status)
-        # Elevated and standard terminal activation is not part of the
-        # approved host configuration. The new image must keep these absent.
+        # The standard terminal flag is pinned by the Compose fingerprint.
+        # The direct unauthenticated host probe must never enter its routes.
+        terminal_status = 403 if env.get("ALLMY_TERMINAL_ENABLED") == "true" else 404
         for method, path in TERMINAL:
+            check(method, path, terminal_status)
+        # Elevated helper routes must remain absent in every public profile.
+        for method, path in HELPER_TERMINAL:
             check(method, path, 404)
         headers, _ = check("GET", "/", 200)
         require(headers.get("Content-Security-Policy") == "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "Unexpected CSP")

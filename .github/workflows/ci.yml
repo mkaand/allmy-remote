@@ -82,6 +82,7 @@ jobs:
           python3 -m unittest discover -s tests -p test_agent_release.py -v
           python3 -m unittest discover -s tests -p test_agent_publication.py -v
           python3 -m unittest discover -s tests -p test_terminal_helper_release.py -v
+          python3 -m unittest discover -s tests -p test_release_evidence.py -v
       - name: Updater state machine and Compose contract
         run: |
           python3 -m unittest discover -s tests -p test_updater.py -v
@@ -110,7 +111,6 @@ jobs:
           docker tag allmy-remote:ci allmy-remote:preview
           python3 tests/preview_persistence.py
       - name: Export tested server image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/server-image"
@@ -119,7 +119,6 @@ jobs:
           cd "$RUNNER_TEMP/server-image"
           sha256sum server.tar image-id.txt > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'mkaand/allmy-remote' && github.event.repository.private == false
         with:
           name: allmy-remote-tested-server-attempt-${{ github.run_attempt }}
           path: |
@@ -277,9 +276,9 @@ jobs:
 
   agent-release-set:
     name: Cross-platform agent release set
-    needs: [windows-agent, linux-agent]
+    needs: [core, windows-agent, linux-agent, linux-installer]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -322,6 +321,24 @@ jobs:
                   int(os.environ["GITHUB_RUN_NUMBER"]), keydir / "private.pem", keydir / "public.pem")
           PY
           echo "HELPER BUILD SET PASS (ephemeral CI signature, not a release)"
+      - name: Bind exact tested server, agents and installer into release evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-evidence-input/server" "$RUNNER_TEMP/release-evidence-input/installer"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-remote-tested-server-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/release-evidence-input/server"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "allmy-remote-linux-installer-attempt-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/release-evidence-input/installer"
+          python3 scripts/release_evidence.py "$RUNNER_TEMP/release-evidence-input/server" "$RUNNER_TEMP/agent-set" "$RUNNER_TEMP/release-evidence-input/installer" "$RUNNER_TEMP/helper-set" > "$RUNNER_TEMP/release-evidence.json"
+          cat "$RUNNER_TEMP/release-evidence.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: allmy-remote-release-evidence-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: allmy-agent-release-manifest-attempt-${{ github.run_attempt }}

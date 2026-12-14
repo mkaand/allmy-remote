@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only, schema-5 preview updater. Install only after explicit migration and bootstrap."""
+"""Host-only schema-6 updater. Install only after explicit offline migration and accepted bootstrap."""
 import argparse
 import fcntl
 import hashlib
@@ -24,7 +24,7 @@ SOURCE = "https://github.com/" + REPO
 PROJECT = "allmy-remote-preview"
 PORT = 18081
 VOLUME = PROJECT + "_preview-data"
-EXPECTED_SCHEMA = 5
+EXPECTED_SCHEMA = 6
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 SEQUENCE = re.compile(r"[1-9][0-9]{0,14}\Z")
@@ -37,6 +37,15 @@ MEDIA = (
     ("POST", "/api/v1/media/stop"), ("POST", "/api/v1/media/approve"),
     ("POST", "/api/v1/media/agent-stop"), ("GET", "/api/v1/media/agent"),
     ("GET", "/api/v1/media/viewer"),
+)
+
+TERMINAL = (
+    ("POST", "/api/v1/terminal/request"), ("POST", "/api/v1/terminal/status"),
+    ("POST", "/api/v1/terminal/stop"), ("POST", "/api/v1/terminal/approve"),
+    ("POST", "/api/v1/terminal/agent-stop"), ("GET", "/api/v1/terminal/agent"),
+    ("GET", "/api/v1/terminal/viewer"), ("POST", "/api/v1/terminal/helper/grant"),
+    ("POST", "/api/v1/terminal/helper/enroll"), ("POST", "/api/v1/terminal/helper/verify"),
+    ("POST", "/api/v1/terminal/helper/revoke"), ("GET", "/api/v1/terminal/helper/channel"),
 )
 
 
@@ -103,8 +112,19 @@ def validate_release(value):
     return value
 
 
+def release_schema(release):
+    category, _ = version_order(release["version"], release["sequence"])
+    return 6 if category == 1 else 5
+
+
+def require_runtime_schema(release):
+    validate_release(release)
+    require(release_schema(release) == EXPECTED_SCHEMA,
+            "Release schema differs; explicit offline migration and bootstrap required")
+
+
 def identity(release):
-    return {key: release[key] for key in ("version", "revision", "sequence")} | {"expected_schema": EXPECTED_SCHEMA}
+    return {key: release[key] for key in ("version", "revision", "sequence")} | {"expected_schema": release_schema(release)}
 
 
 def ref(release):
@@ -175,9 +195,9 @@ class Store:
     def current(self):
         value = read_json(self.state)
         require(set(value) == {"current", "previous"}, "Invalid release state")
-        validate_release(value["current"])
+        require_runtime_schema(value["current"])
         if value["previous"] is not None:
-            validate_release(value["previous"])
+            require_runtime_schema(value["previous"])
             require(newer_release(value["current"], value["previous"]), "Invalid previous release")
         return value
 
@@ -301,13 +321,15 @@ def image_release(obj, digest, config_digest, store_kind):
     require(obj["Os"] == "linux" and obj["Architecture"] == "amd64", "Wrong image platform")
     require(obj["Config"]["User"] == "65532:65532" and obj["Config"]["Entrypoint"] == ["/allmy-remote"]
             and not obj["Config"].get("Cmd") and not obj["Config"].get("Volumes"), "Wrong image runtime identity")
-    require(labels.get("org.opencontainers.image.source") == SOURCE and labels.get("io.allmy.remote.schema") == str(EXPECTED_SCHEMA), "Wrong source or schema")
+    require(labels.get("org.opencontainers.image.source") == SOURCE, "Wrong source or schema")
     seq = labels.get("io.allmy.remote.release.sequence", "")
     require(isinstance(seq, str) and SEQUENCE.fullmatch(seq), "Invalid image sequence")
-    return validate_release({"digest": digest, "config_digest": config_digest,
-                             "local_image_id": obj["Id"], "image_store": store_kind,
-                             "version": labels.get("org.opencontainers.image.version"),
-                             "revision": labels.get("org.opencontainers.image.revision"), "sequence": int(seq)})
+    release = validate_release({"digest": digest, "config_digest": config_digest,
+                                "local_image_id": obj["Id"], "image_store": store_kind,
+                                "version": labels.get("org.opencontainers.image.version"),
+                                "revision": labels.get("org.opencontainers.image.revision"), "sequence": int(seq)})
+    require(labels.get("io.allmy.remote.schema") == str(release_schema(release)), "Wrong source or schema")
+    return release
 
 
 def privilege(options):
@@ -455,8 +477,10 @@ def database(path, thorough=False, stopped=False):
         if not clean_stopped:
             require(conn.execute("PRAGMA journal_mode").fetchone() == ("wal",), "SQLite WAL expected")
         require(conn.execute("SELECT count(*) FROM operators WHERE id=1").fetchone() == (1,), "Administrator missing")
+        conn.execute("SELECT device_id,credential_hash FROM terminal_helper_credentials LIMIT 0")
         if thorough:
             require(conn.execute("PRAGMA quick_check").fetchall() == [("ok",)], "SQLite quick check failed")
+            require(not conn.execute("PRAGMA foreign_key_check").fetchone(), "SQLite foreign key check failed")
         conn.rollback()
     finally:
         conn.close()
@@ -496,7 +520,7 @@ class Runtime:
         return image_store(json.loads(self.run(["info", "--format", "{{json .}}"])))
 
     def local(self, release):
-        validate_release(release)
+        require_runtime_schema(release)
         kind = self.store_kind()
         require(kind == release["image_store"], "Docker image store changed; bootstrap review required")
         obj = json.loads(self.run(["image", "inspect", ref(release)]))[0]
@@ -514,6 +538,7 @@ class Runtime:
         require(self.store_kind() == kind, "Docker image store changed during pull")
         obj = json.loads(self.run(["image", "inspect", IMAGE + "@" + digest]))[0]
         candidate = image_release(obj, digest, config_digest, kind)
+        require_runtime_schema(candidate)
         for tag in ("sha-" + candidate["revision"], "v" + candidate["version"], "preview"):
             require(self.registry.get(tag) == discovered, "Release alias changed")
         return candidate
@@ -526,8 +551,8 @@ class Runtime:
     def remove_retired(self, active, retired):
         # Only recorded, verified release identities may reach this method.
         # No global pruning, force, tag deletion or container removal.
-        validate_release(active)
-        validate_release(retired)
+        require_runtime_schema(active)
+        require_runtime_schema(retired)
         require(not present(self.store.journal), "Cleanup forbidden during transaction")
         require(self.store.current()["current"] == active, "Cleanup active release changed")
         self.store.selected(active)
@@ -647,6 +672,10 @@ class Runtime:
         media_status = 403 if env.get("ALLMY_MEDIA_ENABLED") == "true" else 404
         for method, path in MEDIA:
             check(method, path, media_status)
+        # Elevated and standard terminal activation is not part of the
+        # approved host configuration. The new image must keep these absent.
+        for method, path in TERMINAL:
+            check(method, path, 404)
         headers, _ = check("GET", "/", 200)
         require(headers.get("Content-Security-Policy") == "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "Unexpected CSP")
 
@@ -712,6 +741,10 @@ def recover(store, runtime):
         older = validate_release(previous["previous"])
         require(newer_release(old, older), "Invalid journal previous release")
     candidate = validate_release(journal["candidate"])
+    require_runtime_schema(old)
+    require_runtime_schema(candidate)
+    if previous["previous"] is not None:
+        require_runtime_schema(previous["previous"])
     require(candidate["image_store"] == old["image_store"], "Journal image store mismatch")
     require(newer_release(candidate, old), "Invalid transaction order")
     committed = {"current": candidate, "previous": old}
@@ -760,6 +793,7 @@ def update(store, runtime, check_only=False):
     require(len(rejected) < 128, "Rejected-release ledger full")
     require(len(store.pending_cleanup()) < 32, "Image cleanup queue full; operator review required")
     candidate = validate_release(runtime.candidate(discovered))
+    require_runtime_schema(candidate)
     require(candidate["image_store"] == current["image_store"], "Docker image store changed; bootstrap review required")
     require(candidate["sequence"] > max([current["sequence"], *rejected.values()]), "Non-increasing release sequence")
     require(newer_release(candidate, current), "Non-increasing public version")

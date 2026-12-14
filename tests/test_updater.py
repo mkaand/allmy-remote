@@ -19,7 +19,7 @@ def release(seq):
             "config_digest": "sha256:" + format(seq + 100, "064x"),
             "local_image_id": "sha256:" + format(seq + 100, "064x"),
             "image_store": "classic",
-            "revision": format(seq, "040x"), "version": "0.2.0-preview." + str(seq), "sequence": seq}
+            "revision": format(seq, "040x"), "version": "0.2." + str(seq), "sequence": seq}
 
 
 class FakeRuntime:
@@ -247,18 +247,17 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsupported"):
             u.manifest(body, headers)
 
-    def test_stable_transition_and_version_replay(self):
-        stable = dict(self.new, version="0.2.1")
-        self.runtime.next = stable
+    def test_stable_version_replay_and_schema_boundary(self):
         self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
-        self.assertEqual(self.store.current()["current"], stable)
-        for candidate in (release(70), dict(release(71), version="0.2.1")):
+        self.assertEqual(self.store.current()["current"], self.new)
+        for candidate in (dict(release(70), version="0.2.0-preview.70"),
+                          dict(release(71), version=self.new["version"])):
             self.runtime.next = candidate
-            with self.assertRaisesRegex(RuntimeError, "Non-increasing public version"):
+            with self.assertRaisesRegex(RuntimeError, "Release schema differs|Non-increasing public version"):
                 u.update(self.store, self.runtime)
             self.assertFalse(self.store.journal.exists())
-            self.assertEqual(self.store.current()["current"], stable)
-        next_stable = dict(release(72), version="0.2.2")
+            self.assertEqual(self.store.current()["current"], self.new)
+        next_stable = release(72)
         self.runtime.next = next_stable
         self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
         self.assertEqual(self.store.current()["current"], next_stable)
@@ -266,14 +265,30 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Non-increasing public version"):
             u.update(self.store, self.runtime)
 
-    def test_failed_first_stable_release_retains_legacy_identity(self):
-        stable = dict(self.new, version="0.2.1")
-        self.runtime.next = stable
-        self.runtime.fail_verify = True
-        self.assertEqual(u.update(self.store, self.runtime), "ROLLED_BACK")
-        self.assertEqual(self.store.current(), self.state)
-        self.assertEqual(self.store.rejects(), {stable["digest"]: stable["sequence"]})
-        self.assertEqual(self.runtime.running, self.old)
+    def test_legacy_state_and_cross_schema_journal_require_offline_migration(self):
+        legacy = dict(self.old, version="0.2.0-preview.67")
+        legacy_state = {"current": legacy, "previous": None}
+        u.atomic_json(self.store.state, legacy_state)
+        self.store.select(legacy)
+        with self.assertRaisesRegex(RuntimeError, "explicit offline migration"):
+            u.update(self.store, self.runtime)
+        self.assertEqual(self.runtime.events, [])
+        self.assertFalse(self.store.journal.exists())
+        u.atomic_json(self.store.journal, {"previous_state": legacy_state, "candidate": self.new})
+        with self.assertRaisesRegex(RuntimeError, "explicit offline migration"):
+            u.update(self.store, self.runtime)
+        self.assertEqual(self.runtime.events, [])
+        self.assertTrue(self.store.journal.exists())
+
+    def test_old_schema_cleanup_retained(self):
+        legacy = dict(release(66), version="0.2.0-preview.66")
+        runtime = u.Runtime(self.store, {"compose_fingerprint": "a" * 64,
+                                         "volume_mountpoint": "/unused"})
+        u.atomic_json(self.store.cleanup, [legacy])
+        with patch.object(runtime, "run") as run:
+            u.drain_cleanup(self.store, runtime, self.old)
+            run.assert_not_called()
+        self.assertEqual(self.store.pending_cleanup(), [legacy])
 
     def test_stable_release_identity_validation(self):
         for value in ("0.2.1", "0.2.10", "0.2.18446744073709551615"):
@@ -329,7 +344,7 @@ class DockerIdentityTests(unittest.TestCase):
                                      "org.opencontainers.image.version": version,
                                      "org.opencontainers.image.revision": revision,
                                      "io.allmy.remote.release.sequence": str(seq),
-                                     "io.allmy.remote.schema": str(u.EXPECTED_SCHEMA)}}}
+                                     "io.allmy.remote.schema": "5"}}}
         container = {"Image": local}
         if kind == "containerd":
             obj["Descriptor"] = {"digest": digest, "mediaType": u.MEDIA_TYPES[0]}
@@ -392,6 +407,8 @@ class DockerIdentityTests(unittest.TestCase):
                 store = u.Store(Path(tmp))
                 old, _, _ = self.fixture(67, "containerd")
                 new, _, _ = self.fixture(71, "containerd")
+                # Synthetic stable identities use the same modeled storage backend.
+                old["version"], new["version"] = "0.2.1", "0.2.2"
                 state = {"current": old, "previous": None}
                 u.atomic_json(store.state, state)
                 store.select(old)
@@ -405,6 +422,7 @@ class DockerIdentityTests(unittest.TestCase):
     def test_store_change_and_config_drift_block_update(self):
         old, _, _ = self.fixture(67, "containerd")
         new, _, _ = self.fixture(71, "classic")
+        old["version"], new["version"] = "0.2.1", "0.2.2"
         with tempfile.TemporaryDirectory() as tmp:
             store = u.Store(Path(tmp))
             u.atomic_json(store.state, {"current": old, "previous": None})
@@ -429,7 +447,12 @@ class DockerIdentityTests(unittest.TestCase):
 
 
 class RetentionDockerTests(unittest.TestCase):
-    """Exercise the actual deletion guard with modeled daemon responses."""
+    """Historical schema-5 modeled daemon regression tests, not a runtime option."""
+
+    def setUp(self):
+        historical = patch.object(u, "EXPECTED_SCHEMA", 5)
+        historical.start()
+        self.addCleanup(historical.stop)
 
     def exercise(self, kind="classic", change=None, digest_tag=False, host_fixture=False):
         fixture = DockerIdentityTests()
@@ -678,19 +701,21 @@ class MediaHTTPContractTests(unittest.TestCase):
                     return 401, {}, b""
                 if (method, path) in u.MEDIA:
                     return expected, {}, b""
+                if (method, path) in u.TERMINAL:
+                    return 404, {}, b""
                 if path == "/":
                     return 200, {"Content-Security-Policy": csp}, b""
                 raise AssertionError(path)
             env = {"ALLMY_MEDIA_ENABLED": "true"} if enabled else {}
             with patch.object(u, "request", fake_request):
                 u.Runtime.http(runtime, current, env)
-                self.assertTrue(all(route in calls for route in u.MEDIA))
+                self.assertTrue(all(route in calls for route in u.MEDIA + u.TERMINAL))
                 expected = 404 if enabled else 403
                 with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
                     u.Runtime.http(runtime, current, env)
 
 
-class SchemaFiveDatabaseTests(unittest.TestCase):
+class SchemaSixDatabaseTests(unittest.TestCase):
     def test_live_schema_gate(self):
         # Simulate the fixed service ownership in an isolated SQLite fixture;
         # actual uid/gid and read-only systemd mount remain host acceptance.
@@ -701,7 +726,7 @@ class SchemaFiveDatabaseTests(unittest.TestCase):
             with sqlite3.connect(path) as conn:
                 conn.execute("CREATE TABLE operators (id INTEGER PRIMARY KEY)")
                 conn.execute("INSERT INTO operators VALUES (1)")
-                conn.execute("PRAGMA user_version=4")
+                conn.execute("PRAGMA user_version=5")
             os.chmod(root, 0o700)
             os.chmod(path, 0o600)
             original_lstat = Path.lstat
@@ -714,7 +739,13 @@ class SchemaFiveDatabaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Unsupported live SQLite schema"):
                     u.database(path, thorough=True, stopped=True)
             with sqlite3.connect(path) as conn:
-                conn.execute("PRAGMA user_version=5")
+                conn.execute("PRAGMA user_version=6")
+            with patch.object(Path, "lstat", owned_lstat):
+                with self.assertRaises(sqlite3.Error):
+                    u.database(path, thorough=True, stopped=True)
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE devices (id TEXT PRIMARY KEY)")
+                conn.execute("CREATE TABLE terminal_helper_credentials (device_id TEXT PRIMARY KEY REFERENCES devices(id), credential_hash BLOB)")
             with patch.object(Path, "lstat", owned_lstat):
                 u.database(path, thorough=True, stopped=True)
 

@@ -61,3 +61,7 @@ updater, recreate the same accepted image with its previous environment and
 verify recovery before restarting the timer. Never change release identity or
 remove the journal to bypass checks. Direct HTTP probes only validate route
 presence/denial and do not replace real authorized media acceptance.
+
+## Stable schema-6 updater candidate (not installed)
+
+The reference host remains on its accepted schema-5 updater. The branch candidate now requires schema 6 and stable release identities for current/previous state, candidate admission, apply and recovery. Schema-5 identities can be parsed for historical inspection, but cannot be selected for an automatic transaction or rollback. Pre-existing old-schema cleanup obligations are retained for explicit review, not deleted or silently dropped. Runtime SQLite checks include the helper credential table and foreign-key integrity during thorough verification; default-disabled terminal and helper routes must return 404. Existing Compose fingerprint, port, named volume, journal, rejection ledger and exact-image cleanup policy remain in force. No automatic database migration or restore is added. Installation of the schema-6 updater is only permitted after separately accepted offline schema migration and bootstrap; the automatic publisher remains blocked at the schema-5 boundary.

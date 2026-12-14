@@ -135,6 +135,9 @@ func run() error {
 		fmt.Println(versionLabel())
 		return nil
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--stable-transition" {
+		return runWindowsStableTransition(os.Args[2:])
+	}
 	if len(os.Args) < 2 {
 		return errors.New("usage: allmy-agent pair --server https://remote.example.com | run | unpair | --version")
 	}

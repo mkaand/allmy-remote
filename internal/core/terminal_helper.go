@@ -10,10 +10,9 @@ import (
 	"time"
 )
 
-// This isolated enrollment prototype is deliberately not registered by
-// Handler or the production terminal coordinator. The proposed credential
-// table is installed only by the isolated fixture until schema migration
-// and helper installation are reviewed.
+// The isolated enrollment prototype is not registered by Handler or the
+// production terminal coordinator. Schema 6 provides separate hash storage;
+// migration alone never authorizes or activates the helper.
 const helperGrantPrefix = "thg1."
 const helperCredentialPrefix = "th1."
 
@@ -29,8 +28,8 @@ type helperEnrollment struct {
 	active   map[string]*helperConnection
 }
 
-// Proposed schema extension; NOT executed by OpenStore or the production
-// migration path. Only a test fixture creates this table for now.
+// Schema 6 creates this table in the explicit offline migration or a fresh
+// database. Only the isolated TLS fixture may use the enrollment routes.
 const helperCredentialTable = "CREATE TABLE terminal_helper_credentials (device_id TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE, credential_hash BLOB UNIQUE NOT NULL CHECK(length(credential_hash)=32))"
 
 func (h *helperEnrollment) credential(ctx context.Context, device string) ([32]byte, bool, error) {

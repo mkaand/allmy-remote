@@ -325,6 +325,8 @@ type deviceView struct {
 	MediaAvailable      bool               `json:"media_available,omitempty"`
 	TerminalAvailable   bool               `json:"terminal_available,omitempty"`
 	ThumbnailAt         int64              `json:"thumbnail_at,omitempty"`
+
+	ElevatedTerminalAvailable bool `json:"elevated_terminal_available,omitempty"`
 }
 
 func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +343,7 @@ func (d *DeviceRegistry) list(w http.ResponseWriter, r *http.Request) {
 	if d.terminal != nil && !d.terminal.viewerBoundary(r) {
 		for i := range devices {
 			devices[i].TerminalAvailable = false
+			devices[i].ElevatedTerminalAvailable = false
 		}
 	}
 	writeJSON(w, 200, devices)
@@ -383,7 +386,26 @@ func (d *DeviceRegistry) snapshot(ctx context.Context) ([]deviceView, error) {
 		}
 		devices = append(devices, v)
 	}
-	return devices, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// SQLite has one connection. Close the device rows before helper
+	// credential lookups or the nested query would wait on itself.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if m := d.terminal; m != nil && !m.proxied && m.helper != nil {
+		for i := range devices {
+			v := &devices[i]
+			entry := m.helper.active[v.ID]
+			if v.TerminalAvailable && entry != nil {
+				v.ElevatedTerminalAvailable = m.helper.connectionLocked(ctx, media.Binding{
+					Device: v.ID, Generation: entry.connection.terminalGeneration,
+				}) != nil
+			}
+		}
+	}
+	return devices, nil
 }
 
 func (d *DeviceRegistry) revoke(w http.ResponseWriter, r *http.Request) {
@@ -421,6 +443,16 @@ func (d *DeviceRegistry) revokeDevice(ctx context.Context, id string) (bool, err
 	}
 	if d.terminal != nil {
 		d.terminal.hub.StopDevice(id)
+		if h := d.terminal.helper; h != nil {
+			if entry := h.active[id]; entry != nil {
+				entry.connection.cancel()
+			}
+			for hash, grant := range h.grants {
+				if grant.device == id {
+					delete(h.grants, hash)
+				}
+			}
+		}
 	}
 	if c := d.active[id]; c != nil {
 		c.cancel()
@@ -576,6 +608,12 @@ func (d *DeviceRegistry) channel(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.active[id] == entry {
 			delete(d.active, id)
+			if m := d.terminal; m != nil && m.helper != nil {
+				if helper := m.helper.active[id]; helper != nil && helper.standard == entry {
+					helper.connection.cancel()
+					m.hub.StopConnection(id, helper.connection.terminalGeneration)
+				}
+			}
 		}
 		d.mu.Unlock()
 	}()

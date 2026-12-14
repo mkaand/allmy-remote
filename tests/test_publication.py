@@ -68,6 +68,7 @@ class PublicationTests(unittest.TestCase):
         stable = expected(REV, "209", "0.2.1")
         self.assertEqual(stable["version"], "0.2.1")
         self.assertEqual(stable["sequence"], 209)
+        self.assertEqual(stable["expected_schema"], 6)
         for version in ("0.2.0", "0.2.01", "v0.2.1", "0.2.0-preview.208"):
             with self.assertRaises(RuntimeError):
                 expected(REV, "209", version)

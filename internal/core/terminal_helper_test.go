@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +17,6 @@ import (
 func newHelperFixture(t *testing.T) *mediaFixture {
 	t.Helper()
 	s, _ := testStore(t)
-	if _, err := s.db.Exec(helperCredentialTable); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,9 +147,6 @@ func TestTerminalHelperRoutesNotRegistered(t *testing.T) {
 func TestTerminalHelperCredentialPersistence(t *testing.T) {
 	ctx := context.Background()
 	s, dir := testStore(t)
-	if _, err := s.db.Exec(helperCredentialTable); err != nil {
-		t.Fatal(err)
-	}
 	device := "synthetic-device"
 	_, deviceHash, err := newToken()
 	if err != nil {
@@ -205,11 +200,39 @@ func TestTerminalHelperCredentialPersistence(t *testing.T) {
 	}
 }
 
+func assertHelperCapability(t *testing.T, f *mediaFixture, want bool) {
+	t.Helper()
+	req, err := http.NewRequest("GET", f.server.URL+"/api/v1/devices", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.cookie)
+	res, err := f.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var devices []deviceView
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&devices) != nil {
+		t.Fatal("device snapshot unavailable")
+	}
+	for _, d := range devices {
+		if d.ID == f.state.ID {
+			if d.ElevatedTerminalAvailable != want {
+				t.Fatalf("elevated capability: got %t want %t", d.ElevatedTerminalAvailable, want)
+			}
+			return
+		}
+	}
+	t.Fatal("missing device")
+}
+
 func TestIsolatedElevatedHelperControl(t *testing.T) {
 	f := newHelperFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	standard := terminalControl(t, f, terminal.ControlProtocol)
+	assertHelperCapability(t, f, false)
 	device := map[string]string{"device": f.state.ID}
 	request := map[string]string{"device": f.state.ID, "mode": "elevated"}
 	f.post(t, "/api/v1/terminal/request", request, 409, nil)
@@ -230,6 +253,7 @@ func TestIsolatedElevatedHelperControl(t *testing.T) {
 			Subprotocols: []string{protocol},
 		})
 	}
+	assertHelperCapability(t, f, false)
 	if c, _, err := dial(f.state.Credential, terminal.HelperControlProtocol); err == nil {
 		_ = c.CloseNow()
 		t.Fatal("standard credential authenticated as helper")
@@ -242,6 +266,7 @@ func TestIsolatedElevatedHelperControl(t *testing.T) {
 	if ack := terminalControlExchange(t, conn, "hello"); ack.TerminalOffer != nil || ack.Offer != nil {
 		t.Fatal("unexpected hello offer")
 	}
+	assertHelperCapability(t, f, true)
 	if c, _, err := dial(helper.Credential, terminal.HelperControlProtocol); err == nil {
 		_ = c.CloseNow()
 		t.Fatal("duplicate helper connection accepted")
@@ -298,4 +323,5 @@ func TestIsolatedElevatedHelperControl(t *testing.T) {
 	}
 	f.post(t, "/api/v1/terminal/request", request, 409, nil)
 	helperPost("/api/v1/terminal/approve", offer.ConnectionKey, 403)
+	assertHelperCapability(t, f, false)
 }

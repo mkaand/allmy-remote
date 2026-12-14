@@ -85,3 +85,7 @@ The branch remains draft. Before merging, verify the stable build pipeline,
 complete privileged-helper installation/activation gates, and obtain
 approval for the one-time installed-reader transition. No stable release
 is to be published from an incomplete privileged-helper implementation.
+
+## Schema-6 candidate gate
+
+The stable development candidate now expects schema 6 (empty separate helper credential hash table); the schema-5 deployment has not changed. Normal startup refuses older schemas. The existing automatic publisher deliberately rejects schema-6 candidates, and the agent publisher depends on its success. This is a release blocker, not an authorization to disable publication checks. The reviewed transition must cover the explicit offline database migration, verified recovery backup, host updater compatibility and installed-agent stable-reader transition before any discovery or signed release publication. Historical preview identity checks remain schema 5.

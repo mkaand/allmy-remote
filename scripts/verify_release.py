@@ -45,9 +45,9 @@ def expected(revision, sequence, version=None):
     require(SEQUENCE.fullmatch(sequence), "Invalid release sequence")
     if version is None:
         version = "0.2.0-preview." + sequence
-    version_order(version, int(sequence))
+    category, _ = version_order(version, int(sequence))
     return {"version": version, "revision": revision,
-            "sequence": int(sequence), "expected_schema": 5}
+            "sequence": int(sequence), "expected_schema": 6 if category == 1 else 5}
 
 
 def ci_identity():

@@ -17,6 +17,7 @@ import (
 // separate authenticated control generation; it cannot replace telemetry.
 type helperConnection struct {
 	connection *deviceConnection
+	standard   *deviceConnection
 	hash       [32]byte
 }
 
@@ -36,7 +37,7 @@ func (h *helperEnrollment) connectionLocked(ctx context.Context, b media.Binding
 	d := h.terminal.auth.devices
 	entry := h.active[b.Device]
 	standard := d.active[b.Device]
-	if d.ctx.Err() != nil || entry == nil || standard == nil || standard.lastSeen.IsZero() ||
+	if d.ctx.Err() != nil || entry == nil || standard == nil || entry.standard != standard || standard.terminalGeneration == 0 || standard.lastSeen.IsZero() ||
 		d.now().Sub(standard.lastSeen) >= offlineAfter {
 		return nil
 	}
@@ -98,6 +99,12 @@ func (h *helperEnrollment) channel(w http.ResponseWriter, r *http.Request) {
 		status(w, 409, "helper_connection_unavailable")
 		return
 	}
+	standard := d.active[device]
+	if standard == nil || standard.terminalGeneration == 0 || standard.lastSeen.IsZero() || d.now().Sub(standard.lastSeen) >= offlineAfter {
+		d.mu.Unlock()
+		status(w, 409, "device_unavailable")
+		return
+	}
 	ctx, cancel := context.WithCancel(d.ctx)
 	c := &deviceConnection{cancel: cancel}
 	if !m.bindLocked(c) {
@@ -106,7 +113,7 @@ func (h *helperEnrollment) channel(w http.ResponseWriter, r *http.Request) {
 		status(w, 503, "helper_unavailable")
 		return
 	}
-	entry := &helperConnection{connection: c, hash: hash}
+	entry := &helperConnection{connection: c, standard: standard, hash: hash}
 	h.active[device] = entry
 	d.connections.Add(1)
 	d.mu.Unlock()
@@ -152,7 +159,8 @@ func (h *helperEnrollment) channel(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		now := d.now()
 		current, exists, err := h.credential(ctx, device)
-		if ctx.Err() != nil || h.active[device] != entry || err != nil || !exists ||
+		if ctx.Err() != nil || h.active[device] != entry || d.active[device] != standard ||
+			standard.lastSeen.IsZero() || now.Sub(standard.lastSeen) >= offlineAfter || err != nil || !exists ||
 			subtle.ConstantTimeCompare(current[:], hash[:]) != 1 || h.platform(ctx, device) == "" ||
 			(!previous.IsZero() && now.Sub(previous) < time.Second) {
 			d.mu.Unlock()

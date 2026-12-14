@@ -501,14 +501,16 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
     // Real bundled renderer + encrypted browser session through a synthetic
     // WSS peer; native shell and authoritative server integration are separate.
     terminalFixture = true;
-    let platform = "windows", terminalAvailable = true;
+    let platform = "windows", terminalAvailable = true, elevatedAvailable = false, terminalModeMismatch = false;
     await page.route("**/api/v1/devices", async route => {
       const response = await route.fetch();
       const devices = await response.json();
-      await route.fulfill({response,json:devices.map(d=>({...d,platform,status:"online",media_available:true,terminal_available:terminalAvailable}))});
+      await route.fulfill({response,json:devices.map(d=>({...d,platform,status:"online",media_available:true,terminal_available:terminalAvailable,elevated_terminal_available:elevatedAvailable}))});
     });
     await page.route("**/api/v1/terminal/request", route => {
-      assert.deepEqual(Object.keys(route.request().postDataJSON()),["device"]);
+      const body = route.request().postDataJSON();
+      assert.deepEqual(Object.keys(body), terminalModeMismatch ? ["device","mode"] : ["device"]);
+      if (terminalModeMismatch) assert.equal(body.mode,"elevated");
       terminalRequests++;
       terminalSession=Buffer.alloc(32,terminalRequests).toString("base64url");
       return route.fulfill({status:201,json:{session:terminalSession,session_secret:terminalCode}});
@@ -527,6 +529,9 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       await card.getByText(os==="windows"?"Windows · Agent preview":"Linux · Agent preview",{exact:true}).waitFor();
       assert.equal(await page.locator(".xterm").count(),0,"no idle terminal");
       await card.getByRole("button",{name:"Terminal",exact:true}).click();
+      const picker = card.getByRole("group",{name:"Terminal mode"});
+      assert.equal(await picker.getByRole("button",{name:os==="windows"?"Administrator PowerShell":"Root Bash",exact:true}).isDisabled(),true);
+      await picker.getByRole("button",{name:os==="windows"?"PowerShell":"Linux Terminal (Bash)",exact:true}).click();
       const title=(os==="windows"?"PowerShell":"Linux Terminal (Bash)")+" · Mock acceptance device";
       await page.getByRole("heading",{name:title,exact:true}).waitFor();
       await page.getByText("Connected · Encrypted terminal",{exact:true}).waitFor();
@@ -562,6 +567,23 @@ test(engine + ": dashboard authentication, themes, enrollment and revocation", {
       assert.equal(await page.evaluate(()=>document.adoptedStyleSheets.length),0,"terminal CSS disposed");
       await page.getByRole("button",{name:"Use automatic system theme"}).click();
     }
+    // Explicit capability allows the selection, but a legacy/standard
+    // response to an elevated request must never attach or downgrade.
+    elevatedAvailable=true;
+    terminalModeMismatch=true;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await card.getByRole("button",{name:"Terminal",exact:true}).click();
+    const rootChoice = card.getByRole("button",{name:"Root Bash",exact:true});
+    // Refresh polling may have closed the picker while capability changed;
+    // only an explicit enabled option can issue the request.
+    await rootChoice.waitFor();
+    const beforeMismatch = terminalConnections, beforeStop = terminalStops;
+    await rootChoice.click();
+    await page.getByText("Terminal mode mismatch. Session closed.",{exact:true}).waitFor();
+    assert.equal(terminalConnections,beforeMismatch,"mismatched mode must not attach");
+    for(let i=0;i<100&&terminalStops!==beforeStop+1;i++) await new Promise(r=>setTimeout(r,20));
+    assert.equal(terminalStops,beforeStop+1,"mismatched session must stop");
+    terminalModeMismatch=false;
     terminalAvailable=false;
     await page.getByRole("button",{name:"Refresh",exact:true}).click();
     await page.waitForFunction(()=>Array.from(document.querySelectorAll(".device button")).some(b=>b.textContent==="Terminal"&&b.disabled));

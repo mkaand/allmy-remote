@@ -4,9 +4,10 @@ import {TerminalChrome} from "./TerminalChrome";
 import {createTerminalEmulator} from "./TerminalEmulator";
 import {startTerminalSession} from "./TerminalSession";
 import type {TerminalPlatform} from "./TerminalPresentation";
+import type {TerminalMode} from "./TerminalCrypto";
 
-export function RemoteTerminal({device, name, platform, onEnd}: {
-  device: string; name: string; platform: TerminalPlatform; onEnd: (reason: string) => void;
+export function RemoteTerminal({device, name, platform, onEnd, mode = "standard"}: {
+  device: string; name: string; platform: TerminalPlatform; onEnd: (reason: string) => void; mode?: TerminalMode;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const emulatorRef = useRef<ReturnType<typeof createTerminalEmulator> | null>(null);
@@ -44,7 +45,7 @@ export function RemoteTerminal({device, name, platform, onEnd}: {
         ready: () => { if (live) emulator?.enable(); },
         output: data => live && emulator ? emulator.write(data) : Promise.reject(Error()),
         end: reason => { if (live) onEnd(reason); },
-      });
+      }, mode);
       sessionRef.current = session;
     } catch {
       session?.dispose();
@@ -60,9 +61,9 @@ export function RemoteTerminal({device, name, platform, onEnd}: {
       session?.dispose();
       emulator?.dispose();
     };
-  }, [device, onEnd]);
+  }, [device, onEnd, mode]);
 
-  return <TerminalChrome platform={platform} name={name} status={status}
+  return <TerminalChrome platform={platform} name={name} status={status} mode={mode}
     onStop={() => sessionRef.current ? sessionRef.current.stop() : onEnd("Terminal stopped.")}>
     {() => <div className="terminal-host" ref={host} aria-label="Interactive terminal output" />}
   </TerminalChrome>;

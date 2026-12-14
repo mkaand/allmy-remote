@@ -77,6 +77,8 @@ test("terminal browser crypto rejects wrong proof, replay, altered header and sk
 test("terminal heading and palette follow native platform and resolved Dashboard theme", () => {
   assert.equal(terminalTitle("windows", "Workstation"), "PowerShell · Workstation");
   assert.equal(terminalTitle("linux", "Mini PC"), "Linux Terminal (Bash) · Mini PC");
+  assert.equal(terminalTitle("windows", "Workstation", "elevated"), "Administrator PowerShell · Workstation");
+  assert.equal(terminalTitle("linux", "Mini PC", "elevated"), "Root Bash · Mini PC");
   const light = terminalPalette("light"), dark = terminalPalette("dark");
   assert.equal(light.background, "#ffffff");
   assert.equal(light.foreground, "#172334");

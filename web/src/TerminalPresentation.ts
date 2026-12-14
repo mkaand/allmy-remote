@@ -1,10 +1,17 @@
 // Shell labels come from the authenticated device platform, not from remote
 // OSC title sequences or shell output. Theme is the existing Dashboard theme.
+import type {TerminalMode} from "./TerminalCrypto";
+
 export type TerminalPlatform = "windows" | "linux";
 export type TerminalTheme = "light" | "dark";
 
-export function terminalTitle(platform: TerminalPlatform, name: string): string {
-  return (platform === "windows" ? "PowerShell" : "Linux Terminal (Bash)") + " · " + name;
+export function terminalShell(platform: TerminalPlatform, mode: TerminalMode = "standard"): string {
+  if (mode === "elevated") return platform === "windows" ? "Administrator PowerShell" : "Root Bash";
+  return platform === "windows" ? "PowerShell" : "Linux Terminal (Bash)";
+}
+
+export function terminalTitle(platform: TerminalPlatform, name: string, mode: TerminalMode = "standard"): string {
+  return terminalShell(platform, mode) + " · " + name;
 }
 
 export function terminalPalette(theme: TerminalTheme) {

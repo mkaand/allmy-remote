@@ -213,3 +213,9 @@ footer { color: var(--muted); font-size: .8rem; margin-top: 2rem; }
 .terminal-host { width: 100%; height: 100%; min-width: 0; }
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-helper-textarea { min-height: 0; padding: 0; }
+
+/* Explicit privilege choice uses the existing responsive device layout and theme. */
+.terminal-mode-picker { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; margin: .45rem 0; }
+.terminal-mode-picker button { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+.terminal-mode-picker p { grid-column: 1 / -1; margin: .15rem 0; }
+.terminal-privilege { color: var(--error); font-weight: 600; }

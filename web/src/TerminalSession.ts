@@ -1,5 +1,5 @@
 import {api} from "./api";
-import {createTerminalCrypto, TERMINAL_PROTOCOL, TERMINAL_KIND, TERMINAL_MAX_DATA, TERMINAL_MAX_PACKET, terminalResize} from "./TerminalCrypto";
+import {createTerminalCrypto, TERMINAL_PROTOCOL, TERMINAL_KIND, TERMINAL_MAX_DATA, TERMINAL_MAX_PACKET, terminalResize, type TerminalMode} from "./TerminalCrypto";
 
 const encoder = new TextEncoder();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -15,7 +15,7 @@ export type TerminalCallbacks = {
   end: (reason: string) => void;
 };
 
-export function startTerminalSession(device: string, callbacks: TerminalCallbacks) {
+export function startTerminalSession(device: string, callbacks: TerminalCallbacks, mode: TerminalMode = "standard") {
   const ctrl = new AbortController();
   let session = "", socket: WebSocket | undefined;
   let secure: Awaited<ReturnType<typeof createTerminalCrypto>> | undefined;
@@ -91,7 +91,7 @@ export function startTerminalSession(device: string, callbacks: TerminalCallback
             if (timer !== undefined) window.clearTimeout(timer);
             timer = undefined;
             ready = true;
-            callbacks.status("Connected · Encrypted terminal");
+            callbacks.status(mode === "elevated" ? "Connected · Encrypted elevated terminal" : "Connected · Encrypted terminal");
             callbacks.ready();
           } else if (ready && message.kind === TERMINAL_KIND.output) {
             let deadline: number | undefined;
@@ -161,11 +161,14 @@ export function startTerminalSession(device: string, callbacks: TerminalCallback
     if (location.protocol !== "https:" || document.visibilityState !== "visible") { stop("Secure visible Dashboard required."); return; }
     timer = window.setTimeout(() => stop("Terminal connection timed out."), 60000);
     try {
-      const result = await api.terminalRequest(device, ctrl.signal);
+      const result = await api.terminalRequest(device, ctrl.signal, mode);
       if (!TOKEN.test(result.session)) throw Error();
       session = result.session;
       if (stopped) { void api.terminalStop(session).catch(() => {}); return; }
-      const keys = await createTerminalCrypto(result.session_secret, session);
+      // An elevated request must receive an explicit elevated response.
+      // A legacy missing mode is accepted only for a standard request.
+      if ((result.mode ?? "standard") !== mode) { stop("Terminal mode mismatch. Session closed."); return; }
+      const keys = await createTerminalCrypto(result.session_secret, session, mode);
       if (stopped) { keys.close(); return; }
       secure = keys;
       callbacks.status("Waiting for authorized agent…");

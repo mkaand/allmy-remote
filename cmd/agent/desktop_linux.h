@@ -8,12 +8,13 @@
 
 enum { ACTION_PAIR=1, ACTION_CONNECT, ACTION_DISCONNECT, ACTION_UNPAIR,
     ACTION_STARTUP, ACTION_THEME, ACTION_HIDE, ACTION_SHOW, ACTION_EXIT,
-    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT, ACTION_READY_MODE, ACTION_AUTO_UPDATE, ACTION_TERMINAL_PREF, ACTION_TERMINAL_STOP };
+    ACTION_RELOAD, ACTION_SYSTEM_THEME, ACTION_REMOTE_STOP, ACTION_X11_CONSENT, ACTION_READY_MODE, ACTION_AUTO_UPDATE, ACTION_TERMINAL_PREF, ACTION_TERMINAL_STOP, ACTION_HELPER_WITHDRAW };
 static GtkWidget *window, *logo, *status, *server_entry, *grant_entry, *grant_label;
 static GtkWidget *pair_button, *connect_button, *disconnect_button, *unpair_button;
 static GtkWidget *startup, *theme, *hide_button, *reload_button;
 static GtkWidget *auto_update, *terminal_switch, *terminal_notice, *terminal_stop_button, *menu_terminal_stop;
 static GtkWidget *menu_connect, *menu_disconnect;
+static GtkWidget *elevated_status, *elevated_stop;
 static GtkWidget *menu_remote_stop, *remote_stop_button, *remote_notice, *x11_consent;
 static GtkWidget *ready_mode, *ready_row, *ready_status;
 static gboolean remote_active, terminal_active;
@@ -262,6 +263,16 @@ static int desktop_init(const unsigned char *light, size_t light_size,
     gtk_box_pack_end(GTK_BOX(terminal_row), terminal_switch, FALSE, FALSE, 0);
     g_signal_connect(terminal_switch, "notify::active", G_CALLBACK(terminal_changed), NULL);
     gtk_widget_set_sensitive(terminal_switch, FALSE);
+    GtkWidget *elevated_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_pack_start(GTK_BOX(box), elevated_row, FALSE, FALSE, 0);
+    elevated_status = gtk_label_new("Elevated Terminal: Unavailable");
+    gtk_label_set_xalign(GTK_LABEL(elevated_status), 0.0);
+    gtk_label_set_line_wrap(GTK_LABEL(elevated_status), TRUE);
+    gtk_box_pack_start(GTK_BOX(elevated_row), elevated_status, TRUE, TRUE, 0);
+    elevated_stop = gtk_button_new_with_label("Stop helper");
+    gtk_box_pack_end(GTK_BOX(elevated_row), elevated_stop, FALSE, FALSE, 0);
+    g_signal_connect(elevated_stop, "clicked", G_CALLBACK(clicked), GINT_TO_POINTER(ACTION_HELPER_WITHDRAW));
+    gtk_widget_set_sensitive(elevated_stop, FALSE);
     add_label(box, "Appearance");
     theme = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(theme), "light", "Light");
@@ -372,6 +383,11 @@ static void desktop_set_terminal(int enabled) {
 static int desktop_terminal(void) { return gtk_switch_get_active(GTK_SWITCH(terminal_switch)); }
 static void desktop_terminal_sensitive(int enabled) {
     gtk_widget_set_sensitive(terminal_switch, enabled);
+}
+static void desktop_set_elevated(const char *label, int can_stop) {
+    if (g_strcmp0(gtk_label_get_text(GTK_LABEL(elevated_status)), label) != 0)
+        gtk_label_set_text(GTK_LABEL(elevated_status), label);
+    gtk_widget_set_sensitive(elevated_stop, can_stop);
 }
 static int desktop_confirm_terminal(void) {
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,

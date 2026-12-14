@@ -24,6 +24,21 @@ MEDIA = (
     ("GET", "/api/v1/media/viewer"),
 )
 
+TERMINAL = (
+    ("POST", "/api/v1/terminal/request"),
+    ("POST", "/api/v1/terminal/status"),
+    ("POST", "/api/v1/terminal/stop"),
+    ("POST", "/api/v1/terminal/approve"),
+    ("POST", "/api/v1/terminal/agent-stop"),
+    ("GET", "/api/v1/terminal/agent"),
+    ("GET", "/api/v1/terminal/viewer"),
+    ("POST", "/api/v1/terminal/helper/grant"),
+    ("POST", "/api/v1/terminal/helper/enroll"),
+    ("POST", "/api/v1/terminal/helper/verify"),
+    ("POST", "/api/v1/terminal/helper/revoke"),
+    ("GET", "/api/v1/terminal/helper/channel"),
+)
+
 
 def require(condition, message):
     if not condition:
@@ -106,7 +121,7 @@ def check_runtime(origin, identity):
     require(headers.get("Cache-Control") == "no-store", "Runtime identity cache policy")
     request("GET", "/api/v1/session", 401)
     request("GET", "/api/v1/devices", 401)
-    for method, path in MEDIA:
+    for method, path in MEDIA + TERMINAL:
         request(method, path, 404)
     _, headers = request("GET", "/", 200)
     csp = headers.get("Content-Security-Policy", "")

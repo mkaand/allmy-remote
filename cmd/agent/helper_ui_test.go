@@ -52,3 +52,31 @@ func TestHelperUIBridgeLossAndUnavailableIndicator(t *testing.T) {
 		t.Fatal("lost helper transport advertised idle")
 	}
 }
+
+func TestHelperLifecyclePresentation(t *testing.T) {
+	b := &helperUIBridge{}
+	if b.lifecycleLabel() != "Unavailable" || b.canWithdraw() {
+		t.Fatal("unattached helper advertised availability")
+	}
+	b.events = make(chan helperUIEvent, 1)
+	if b.lifecycleLabel() != "Local link attached" || !b.canWithdraw() {
+		t.Fatal("attached link not represented")
+	}
+	b.status = agent.HelperLocalStatus{Generation: 1, Pending: true}
+	if b.lifecycleLabel() != "Pending" || !b.canWithdraw() {
+		t.Fatal("pending helper not represented")
+	}
+	b.status = agent.HelperLocalStatus{Generation: 1, Active: true}
+	if b.lifecycleLabel() != "Active" || !b.canWithdraw() {
+		t.Fatal("active helper not represented")
+	}
+	b.stop()
+	if b.lifecycleLabel() != "Stopping" || b.canWithdraw() {
+		t.Fatal("withdrawal not represented")
+	}
+	b.events = nil
+	b.failed = true
+	if b.lifecycleLabel() != "Cleanup unconfirmed" || b.canWithdraw() {
+		t.Fatal("unconfirmed cleanup hidden")
+	}
+}

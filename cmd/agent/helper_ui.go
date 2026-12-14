@@ -36,6 +36,29 @@ func (b *helperUIBridge) attached() bool {
 	return b.events != nil
 }
 
+// Report only observed local IPC lifecycle, never infer durable elevated
+// authorization from ordinary GUI settings or from an attached stream.
+func (b *helperUIBridge) lifecycleLabel() string {
+	switch {
+	case b.failed || b.status.Failed:
+		return "Cleanup unconfirmed"
+	case b.stopping && b.attached(), b.status.Stopping:
+		return "Stopping"
+	case b.status.Active:
+		return "Active"
+	case b.status.Pending:
+		return "Pending"
+	case b.attached():
+		return "Local link attached"
+	default:
+		return "Unavailable"
+	}
+}
+
+func (b *helperUIBridge) canWithdraw() bool {
+	return b.attached() && !b.stopping && !b.failed && !b.status.Retired && !b.status.Failed
+}
+
 // Only an independently authenticated local stream may be supplied by
 // the trusted launcher. No listener, dialer, or elevation command here.
 func (b *helperUIBridge) attach(parent context.Context, conn net.Conn, wake func()) bool {

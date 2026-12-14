@@ -45,6 +45,7 @@ const idStopView = 113
 const idAutoUpdate = 114
 const idRemoteTerminal = 115
 const idStopTerminal = 116
+const idWithdrawHelper = 117
 const wmTerminal = 0x8005
 const wmTerminalDone = 0x8006
 
@@ -118,6 +119,8 @@ type nativeUI struct {
 	updateCheckDone    chan windowsUpdateResult
 	updateImmediate    bool
 
+	elevatedStatus    uintptr
+	elevatedStop      uintptr
 	terminalButton    uintptr
 	terminalEnabled   bool
 	terminalReconnect bool
@@ -204,14 +207,16 @@ func (u *nativeUI) build() error {
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
 	u.autoUpdateButton = u.control("BUTTON", "Auto Update", button, 22, 503, 452, 48, idAutoUpdate)
 	u.terminalButton = u.control("BUTTON", "Remote Terminal", button, 22, 556, 452, 48, idRemoteTerminal)
-	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 618, 132, 28, 0)
-	p.light = u.control("BUTTON", "Light", button, 156, 613, 100, 36, idLight)
-	p.auto = u.control("BUTTON", "Auto", button, 262, 613, 100, 36, idAuto)
-	p.dark = u.control("BUTTON", "Dark", button, 368, 613, 106, 36, idDark)
-	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 663, 220, 36, idUnpair)
-	u.exit = u.control("BUTTON", "Exit", button, 254, 663, 220, 36, idExit)
-	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 711, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, u.terminalButton, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	u.elevatedStatus = u.control("STATIC", "Elevated Terminal: Unavailable", 0, 22, 615, 290, 38, 0)
+	u.elevatedStop = u.control("BUTTON", "Stop helper", button, 320, 612, 154, 36, idWithdrawHelper)
+	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 664, 132, 28, 0)
+	p.light = u.control("BUTTON", "Light", button, 156, 659, 100, 36, idLight)
+	p.auto = u.control("BUTTON", "Auto", button, 262, 659, 100, 36, idAuto)
+	p.dark = u.control("BUTTON", "Dark", button, 368, 659, 106, 36, idDark)
+	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 709, 220, 36, idUnpair)
+	u.exit = u.control("BUTTON", "Exit", button, 254, 709, 220, 36, idExit)
+	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 757, 452, 24, 0)
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, u.terminalButton, u.elevatedStatus, u.elevatedStop, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -311,6 +316,8 @@ func (u *nativeUI) refresh() {
 	enable(p.trayToggle, u.tray)
 	enable(u.autoUpdateButton, !u.exiting)
 	enable(u.terminalButton, paired && !u.exiting && !u.terminalReconnect && (u.terminalEnabled || u.preview == nil))
+	setText(u.elevatedStatus, "Elevated Terminal: "+u.helper.lifecycleLabel())
+	enable(u.elevatedStop, !u.exiting && u.helper.canWithdraw())
 	u.repaint()
 }
 
@@ -450,6 +457,11 @@ func (u *nativeUI) command(id int) {
 		u.stopTerminal()
 	case idRemoteTerminal:
 		u.changeTerminalPreference()
+	case idWithdrawHelper:
+		if u.helper.canWithdraw() {
+			u.helper.stop()
+			u.refresh()
+		}
 	case idExit:
 		u.quit()
 	case idUnpair:
@@ -740,7 +752,7 @@ func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	taskbar, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(wide("TaskbarCreated"))))
 	u.taskbar = uint32(taskbar)
 	// Fixed client layout; system DPI scaling keeps the controls readable.
-	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 772*dpi/96, 0, 0, instance, 0)
+	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 818*dpi/96, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return errors.New("cannot create agent window")
 	}

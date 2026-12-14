@@ -494,6 +494,9 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 		helper.dispatch(helperAvailable, func() bool {
 			return C.desktop_terminal_open_mode(1) != 0
 		}, func() { C.desktop_terminal_close() })
+		desktopText("Elevated Terminal: "+helper.lifecycleLabel(), func(raw *C.char) {
+			C.desktop_set_elevated(raw, cbool(!quitting && helper.canWithdraw()))
+		})
 		if ctx.Err() != nil && !quitting {
 			quit()
 		}
@@ -630,6 +633,13 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				refresh()
 			case C.ACTION_TERMINAL_STOP:
 				stopTerminal()
+			case C.ACTION_HELPER_WITHDRAW:
+				if helper.canWithdraw() {
+					helper.stop()
+					desktopText("Elevated Terminal: "+helper.lifecycleLabel(), func(raw *C.char) {
+						C.desktop_set_elevated(raw, 0)
+					})
+				}
 			case C.ACTION_THEME:
 				next := C.GoString(C.desktop_theme())
 				if err := saveLinuxTheme(next); err != nil {

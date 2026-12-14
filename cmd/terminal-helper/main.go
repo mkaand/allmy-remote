@@ -33,7 +33,7 @@ type installationProof struct {
 	Signature []byte `json:"signature"`
 }
 
-func checkInstallation(r io.Reader) error {
+func checkInstallation(r io.Reader, action func() error) error {
 	const maxProof = 128 * 1024
 	raw, err := io.ReadAll(io.LimitReader(r, maxProof+1))
 	if err != nil || len(raw) > maxProof {
@@ -45,10 +45,10 @@ func checkInstallation(r io.Reader) error {
 	if d.Decode(&proof) != nil || d.Decode(new(any)) != io.EOF {
 		return errors.New("invalid installation proof")
 	}
-	return verifyInstallationProof(proof)
+	return verifyInstallationProof(proof, action)
 }
 
-func verifyInstallationProof(proof installationProof) error {
+func verifyInstallationProof(proof installationProof, action func() error) error {
 	sequence, err := strconv.ParseUint(helperSequence, 10, 64)
 	if err != nil || sequence == 0 {
 		return errors.New("invalid helper build identity")
@@ -62,7 +62,7 @@ func verifyInstallationProof(proof installationProof) error {
 	if err != nil {
 		return err
 	}
-	return verifyInstalled(v)
+	return withRunningInstallation(v, action)
 }
 
 type isolatedEnrollmentInput struct {
@@ -97,18 +97,21 @@ func enrollIsolated(input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyInstallationProof(data.Proof); err != nil {
-		return err
-	}
-	// Do not inherit an environment proxy, cookie jar or custom CA
-	// bypass. The isolated HTTPS server must pass normal TLS validation.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	defer transport.CloseIdleConnections()
-	base := &http.Client{Transport: transport, Timeout: 10 * time.Second}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	return agent.EnrollNativeIsolatedHelper(ctx, data.Origin, data.Device, data.Grant, data.Principal, base)
+	return verifyInstallationProof(data.Proof, func() error {
+		// Do not inherit an environment proxy or cookie jar. The isolated
+		// HTTPS server must pass normal TLS validation.
+		defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return errors.New("unexpected default transport")
+		}
+		transport := defaultTransport.Clone()
+		transport.Proxy = nil
+		defer transport.CloseIdleConnections()
+		base := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return agent.EnrollNativeIsolatedHelper(ctx, data.Origin, data.Device, data.Grant, data.Principal, base)
+	})
 }
 
 func run(args []string, input io.Reader, output io.Writer) error {
@@ -117,17 +120,14 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return err
 	}
 	if len(args) == 1 && args[0] == "--verify-installation" {
-		if err := checkInstallation(input); err != nil {
+		if err := checkInstallation(input, func() error { return nil }); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintln(output, "HELPER INSTALLATION PREFLIGHT PASS")
 		return err
 	}
 	if len(args) == 1 && args[0] == "--verify-local-consent" {
-		if err := checkInstallation(input); err != nil {
-			return err
-		}
-		if err := agent.VerifyNativeHelperAuthorization(); err != nil {
+		if err := checkInstallation(input, agent.VerifyNativeHelperAuthorization); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintln(output, "HELPER LOCAL AUTHORIZATION PREFLIGHT PASS")
@@ -141,10 +141,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		return err
 	}
 	if len(args) == 1 && args[0] == "--revoke-local-consent" {
-		if err := checkInstallation(input); err != nil {
-			return err
-		}
-		if err := agent.RevokeNativeHelperConsent(); err != nil {
+		if err := checkInstallation(input, agent.RevokeNativeHelperConsent); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintln(output, "HELPER LOCAL CONSENT WITHDRAWN")

@@ -226,7 +226,63 @@ func withWindowsHelperDirectory(v VerifiedHelper, create bool, action func(strin
 	return action(dir)
 }
 
+// WithRunningWindowsHelper verifies the current process's kernel-reported
+// executable path and file identity against the protected signed file.
+// Hold non-write/non-delete-sharing handles during the local action.
+// This is a preflight, not a guarantee of in-memory image integrity or an
+// independent trusted process launcher.
+func WithRunningWindowsHelper(v VerifiedHelper, action func() error) error {
+	if action == nil {
+		return errProtectedHelper
+	}
+	return withWindowsHelperDirectory(v, false, func(dir string) error {
+		path := filepath.Join(dir, helperBinaryName(v.platform))
+		return withVerifiedWindowsHelperFile(path, v, func(installed windows.Handle) error {
+			process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, windows.GetCurrentProcessId())
+			if err != nil {
+				return errProtectedHelper
+			}
+			defer windows.CloseHandle(process)
+			buf := make([]uint16, 32768)
+			size := uint32(len(buf))
+			if windows.QueryFullProcessImageName(process, 0, &buf[0], &size) != nil || size == 0 || size >= uint32(len(buf)) {
+				return errProtectedHelper
+			}
+			runningPath := windows.UTF16ToString(buf[:size])
+			if !filepath.IsAbs(runningPath) || !strings.EqualFold(filepath.Clean(runningPath), path) {
+				return errProtectedHelper
+			}
+			running, err := openHelperPath(runningPath, false)
+			if err != nil {
+				return errProtectedHelper
+			}
+			defer windows.CloseHandle(running)
+			if !sameWindowsHelperFile(installed, running) {
+				return errProtectedHelper
+			}
+			return action()
+		})
+	})
+}
+
+func sameWindowsHelperFile(installed, running windows.Handle) bool {
+	var a, b windows.ByHandleFileInformation
+	return installed != 0 && running != 0 &&
+		windows.GetFileInformationByHandle(installed, &a) == nil &&
+		windows.GetFileInformationByHandle(running, &b) == nil &&
+		a.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+		b.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+		a.VolumeSerialNumber == b.VolumeSerialNumber && a.FileIndexHigh == b.FileIndexHigh &&
+		a.FileIndexLow == b.FileIndexLow && (a.FileIndexHigh != 0 || a.FileIndexLow != 0) &&
+		a.NumberOfLinks == 1 && b.NumberOfLinks == 1 &&
+		a.FileSizeHigh == b.FileSizeHigh && a.FileSizeLow == b.FileSizeLow
+}
+
 func verifyWindowsHelperFile(path string, v VerifiedHelper) error {
+	return withVerifiedWindowsHelperFile(path, v, func(windows.Handle) error { return nil })
+}
+
+func withVerifiedWindowsHelperFile(path string, v VerifiedHelper, action func(windows.Handle) error) error {
 	if v.platform != "windows/amd64" || v.binary.Name != helperBinaryName(v.platform) ||
 		filepath.Base(path) != v.binary.Name {
 		return errProtectedHelper
@@ -243,7 +299,7 @@ func verifyWindowsHelperFile(path string, v VerifiedHelper) error {
 		!verifyHelperACL(h) || v.VerifyBinary(f) != nil {
 		return errProtectedHelper
 	}
-	return nil
+	return action(h)
 }
 
 func installNativeHelper(v VerifiedHelper, data []byte) error {

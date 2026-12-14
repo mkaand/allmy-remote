@@ -58,7 +58,43 @@ func withLinuxHelperDirectory(v VerifiedHelper, action func(int) error) error {
 	return action(fd)
 }
 
+// WithRunningLinuxHelper holds the independently verified fixed installed
+// executable and the kernel's running executable reference during a local
+// privileged preflight or maintenance action. No process is launched.
+func WithRunningLinuxHelper(v VerifiedHelper, action func() error) error {
+	if action == nil {
+		return errProtectedHelper
+	}
+	return withLinuxHelperDirectory(v, func(dir int) error {
+		return withVerifiedLinuxHelperAt(dir, v, func(installed *os.File) error {
+			running, err := os.Open("/proc/self/exe")
+			if err != nil {
+				return errProtectedHelper
+			}
+			defer running.Close()
+			if !sameLinuxHelperImage(installed, running) {
+				return errProtectedHelper
+			}
+			return action()
+		})
+	})
+}
+
+func sameLinuxHelperImage(installed, running *os.File) bool {
+	var a, b unix.Stat_t
+	return installed != nil && running != nil &&
+		unix.Fstat(int(installed.Fd()), &a) == nil &&
+		unix.Fstat(int(running.Fd()), &b) == nil &&
+		a.Mode&unix.S_IFMT == unix.S_IFREG && b.Mode&unix.S_IFMT == unix.S_IFREG &&
+		a.Dev == b.Dev && a.Ino == b.Ino && a.Nlink == 1 && b.Nlink == 1 &&
+		a.Size == b.Size
+}
+
 func verifyLinuxHelperAt(dir int, v VerifiedHelper) error {
+	return withVerifiedLinuxHelperAt(dir, v, func(*os.File) error { return nil })
+}
+
+func withVerifiedLinuxHelperAt(dir int, v VerifiedHelper, action func(*os.File) error) error {
 	if v.platform != "linux/amd64" || v.binary.Name != helperBinaryName(v.platform) ||
 		!rootControlledHelperDir(dir) {
 		return errProtectedHelper
@@ -75,7 +111,7 @@ func verifyLinuxHelperAt(dir int, v VerifiedHelper) error {
 		st.Size != v.binary.Bytes || v.VerifyBinary(f) != nil {
 		return errProtectedHelper
 	}
-	return nil
+	return action(f)
 }
 
 func installNativeHelper(v VerifiedHelper, data []byte) error {

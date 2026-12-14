@@ -114,3 +114,32 @@ func TestWindowsHelperFirstInstall(t *testing.T) {
 		t.Fatal("unexpected installation residue")
 	}
 }
+
+func TestWindowsHelperFileIdentity(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "one.exe")
+	other := filepath.Join(dir, "two.exe")
+	for _, name := range []string{path, other} {
+		if err := os.WriteFile(name, []byte("same content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := openHelperPath(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(a)
+	b, err := openHelperPath(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(b)
+	c, err := openHelperPath(other, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(c)
+	if !sameWindowsHelperFile(a, b) || sameWindowsHelperFile(a, c) || sameWindowsHelperFile(a, 0) {
+		t.Fatal("incorrect native file identity comparison")
+	}
+}

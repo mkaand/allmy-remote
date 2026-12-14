@@ -120,3 +120,27 @@ func TestLinuxHelperFirstInstall(t *testing.T) {
 		t.Fatal("unexpected installation residue")
 	}
 }
+
+func TestLinuxHelperRunningImageIdentity(t *testing.T) {
+	running, err := os.Open("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer running.Close()
+	again, err := os.Open("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if !sameLinuxHelperImage(running, again) {
+		t.Fatal("same running image rejected")
+	}
+	other, err := os.CreateTemp(t.TempDir(), "other-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if sameLinuxHelperImage(running, other) || sameLinuxHelperImage(running, nil) {
+		t.Fatal("unrelated image accepted")
+	}
+}

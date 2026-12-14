@@ -53,13 +53,21 @@ func helperPost(ctx context.Context, base *http.Client, origin, path, credential
 }
 
 func EnrollTerminalHelper(ctx context.Context, origin, grant, platform string, base *http.Client) (TerminalHelperState, error) {
+	return enrollTerminalHelper(ctx, origin, grant, platform, "", base)
+}
+
+func enrollTerminalHelper(ctx context.Context, origin, grant, platform, device string, base *http.Client) (TerminalHelperState, error) {
 	origin, err := Origin(origin)
-	if err != nil || !helperToken(grant, "thg1.") || (platform != "windows" && platform != "linux") {
+	if err != nil || !helperToken(grant, "thg1.") || (platform != "windows" && platform != "linux") || (device != "" && !token(device, 16)) {
 		return TerminalHelperState{}, errors.New("invalid helper enrollment")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	res, err := helperPost(ctx, base, origin, "/api/v1/terminal/helper/enroll", "", map[string]string{"grant": grant, "platform": platform})
+	input := map[string]string{"grant": grant, "platform": platform}
+	if device != "" {
+		input["device"] = device
+	}
+	res, err := helperPost(ctx, base, origin, "/api/v1/terminal/helper/enroll", "", input)
 	if err != nil {
 		return TerminalHelperState{}, errors.New("helper enrollment unavailable")
 	}
@@ -77,7 +85,7 @@ func EnrollTerminalHelper(ctx context.Context, origin, grant, platform string, b
 		return TerminalHelperState{}, errors.New("invalid helper enrollment response")
 	}
 	state := TerminalHelperState{Origin: origin, Device: result.Device, Credential: result.Credential}
-	if !state.Valid() {
+	if !state.Valid() || (device != "" && state.Device != device) {
 		return TerminalHelperState{}, errors.New("invalid helper identity")
 	}
 	return state, nil

@@ -242,6 +242,21 @@ func TestIsolatedElevatedHelperControl(t *testing.T) {
 		Grant string `json:"grant"`
 	}
 	f.post(t, "/api/v1/terminal/helper/grant", device, 201, &enrollment)
+	// A wrong expected device must not consume a valid one-use grant.
+	wrong, err := http.NewRequestWithContext(ctx, "POST", f.server.URL+"/api/v1/terminal/helper/enroll", strings.NewReader(
+		"{\"grant\":\""+enrollment.Grant+"\",\"platform\":\"windows\",\"device\":\"wrong-device\"}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong.Header.Set("Content-Type", "application/json")
+	denied, err := f.server.Client().Do(wrong)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.Body.Close()
+	if denied.StatusCode != 403 {
+		t.Fatal("helper grant accepted for wrong device")
+	}
 	helper, err := agent.EnrollTerminalHelper(ctx, f.server.URL, enrollment.Grant, "windows", f.server.Client())
 	if err != nil {
 		t.Fatal(err)

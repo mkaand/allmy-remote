@@ -125,6 +125,15 @@ func commitLinuxHelperConsent(dir int, c helperLocalConsent, raw, sealed []byte,
 	return createLinuxHelperFile(dir, linuxHelperConsentName, raw, 0600)
 }
 
+func nativeHelperProvisionAvailable() error {
+	return withLinuxHelperConsentDirectory(func(dir int) error {
+		if !missingLinuxHelperFile(dir, linuxHelperConsentName) || !missingLinuxHelperFile(dir, linuxHelperSealedName) {
+			return errHelperConsent
+		}
+		return nil
+	})
+}
+
 func provisionNativeHelper(ctx context.Context, c helperLocalConsent, state TerminalHelperState, raw []byte, session string) error {
 	return withLinuxHelperConsentDirectory(func(dir int) error {
 		if !missingLinuxHelperFile(dir, linuxHelperConsentName) || !missingLinuxHelperFile(dir, linuxHelperSealedName) {

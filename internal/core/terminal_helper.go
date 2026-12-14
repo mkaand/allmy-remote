@@ -177,6 +177,7 @@ func (h *helperEnrollment) enroll(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Grant    string `json:"grant"`
 		Platform string `json:"platform"`
+		Device   string `json:"device,omitempty"`
 	}
 	if !decodeRequest(w, r, &input) {
 		return
@@ -191,7 +192,7 @@ func (h *helperEnrollment) enroll(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	grant, exists := h.grants[hash]
-	if !valid || !exists || input.Platform != grant.platform {
+	if !valid || !exists || input.Platform != grant.platform || (input.Device != "" && input.Device != grant.device) {
 		status(w, 403, "forbidden")
 		return
 	}

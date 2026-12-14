@@ -97,6 +97,20 @@ func flushWindowsHelperKey(key registry.Key) error {
 	return nil
 }
 
+func nativeHelperProvisionAvailable() error {
+	if terminal.WindowsAdministratorIdentity() != nil {
+		return errHelperConsent
+	}
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, windowsHelperKey, registry.READ|registry.WOW64_64KEY)
+	if err == registry.ErrNotExist {
+		return nil
+	}
+	if err == nil {
+		key.Close()
+	}
+	return errHelperConsent
+}
+
 func provisionNativeHelper(ctx context.Context, c helperLocalConsent, state TerminalHelperState, raw []byte, session string) error {
 	if terminal.WindowsAdministratorIdentity() != nil || checkProvisionBinding(ctx, c, session) != nil {
 		return errHelperConsent

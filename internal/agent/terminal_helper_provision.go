@@ -6,6 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"runtime"
+
+	"github.com/mkaand/allmy-remote/internal/media"
 )
 
 // ProvisionNativeHelper is a first-provisioning primitive for a trusted
@@ -33,6 +37,50 @@ func ProvisionNativeHelper(ctx context.Context, state TerminalHelperState, princ
 	// Never silently replace another enrollment. The protected consent
 	// becomes visible only after credential protection has succeeded.
 	return provisionNativeHelper(ctx, c, state, raw, session)
+}
+
+// EnrollNativeIsolatedHelper is called only by the independently verified
+// privileged installation entry after explicit local consent. The expected
+// ordinary device and current physical login are bound before consuming a
+// grant. There is no public-origin enrollment through this entry.
+func EnrollNativeIsolatedHelper(ctx context.Context, origin, device, grant, principal string, base *http.Client) error {
+	if ctx.Err() != nil || base == nil || !media.IsolatedOrigin(origin) || !token(device, 16) ||
+		!helperToken(grant, "thg1.") || !validHelperPrincipal(principal) {
+		return errHelperConsent
+	}
+	canonical, err := Origin(origin)
+	if err != nil || canonical != origin {
+		return errHelperConsent
+	}
+	c := helperLocalConsent{Version: 1, Enabled: true, Origin: origin, Device: device, Principal: principal}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return errHelperConsent
+	}
+	session, err := nativeHelperSession(principal)
+	if err != nil || session == "" || nativeHelperProvisionAvailable() != nil {
+		return errHelperConsent
+	}
+	if err := checkProvisionBinding(ctx, c, session); err != nil {
+		return err
+	}
+	state, err := enrollTerminalHelper(ctx, origin, grant, runtime.GOOS, device, base)
+	if err != nil {
+		return err
+	}
+	// Do not silently repeat enrollment or replace an existing protected
+	// credential. If the remote credential was issued but local commit
+	// fails, an operator must explicitly revoke it before retrying.
+	if err := checkProvisionBinding(ctx, c, session); err != nil {
+		return errors.New("helper enrollment requires operator recovery")
+	}
+	if err := state.Verify(ctx, base); err != nil {
+		return errors.New("helper enrollment requires operator recovery")
+	}
+	if err := provisionNativeHelper(ctx, c, state, raw, session); err != nil {
+		return errors.New("helper enrollment requires operator recovery")
+	}
+	return nil
 }
 
 // RevokeNativeHelperConsent only withdraws local permission. It does not

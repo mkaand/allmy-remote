@@ -80,7 +80,7 @@ func TestProxiedTerminalViewerAuthorization(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		var result map[string]string
-		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["error"] != "terminal_mode_unavailable" || result["session"] != "" {
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["status"] != "terminal_mode_unavailable" || result["session"] != "" {
 			t.Fatalf("unexpected mode denial: %d %s", w.Code, w.Body.String())
 		}
 	}

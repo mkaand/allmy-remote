@@ -137,7 +137,7 @@ func (m *terminalCoordinator) connectionLocked(b media.Binding) *deviceConnectio
 // generations. Elevated sessions also require a live standard device.
 func (m *terminalCoordinator) recordConnectionLocked(ctx context.Context, rec *terminalRecord) *deviceConnection {
 	if rec.mode == terminal.ModeElevated {
-		if m.helper == nil || rec.standard == nil || m.auth.devices.active[rec.session.Binding.Device] != rec.standard {
+		if m.proxied || m.helper == nil || rec.standard == nil || m.auth.devices.active[rec.session.Binding.Device] != rec.standard {
 			return nil
 		}
 		return m.helper.connectionLocked(ctx, rec.session.Binding)
@@ -307,7 +307,7 @@ func (m *terminalCoordinator) agentLocked(r *http.Request, rec *terminalRecord, 
 		return false
 	}
 	if rec.mode == terminal.ModeElevated {
-		return m.helper != nil && m.helper.agentLocked(r, rec, keyRequired)
+		return !m.proxied && m.helper != nil && m.helper.agentLocked(r, rec, keyRequired)
 	}
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -360,7 +360,7 @@ func (m *terminalCoordinator) request(w http.ResponseWriter, r *http.Request) {
 			status(w, 409, "device_unavailable")
 			return
 		}
-	case input.Mode == terminal.ModeElevated && m.helper != nil:
+	case input.Mode == terminal.ModeElevated && !m.proxied && m.helper != nil:
 		mode = terminal.ModeElevated
 		entry := m.helper.active[input.Device]
 		if entry != nil {

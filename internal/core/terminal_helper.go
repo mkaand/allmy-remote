@@ -78,7 +78,7 @@ func helperTokenHash(value, prefix string) ([32]byte, bool) {
 }
 
 // Only the isolated loopback TLS fixture can register this prototype.
-// It cannot launch a terminal or advertise an elevated capability.
+// No proxied coordinator may register its routes or advertise its capability.
 func newIsolatedHelperEnrollment(m *terminalCoordinator) *helperEnrollment {
 	if m == nil || m.proxied {
 		return nil
@@ -90,6 +90,9 @@ func newIsolatedHelperEnrollment(m *terminalCoordinator) *helperEnrollment {
 
 func (h *helperEnrollment) register(mux *http.ServeMux) {
 	m := h.terminal
+	if m == nil || m.proxied {
+		return
+	}
 	// Only called by the isolated TLS fixture, never by Handler.
 	m.helper = h
 	mux.HandleFunc("GET /api/v1/terminal/helper/channel", h.channel)

@@ -110,6 +110,9 @@ jobs:
         run: |
           docker tag allmy-remote:ci allmy-remote:preview
           python3 tests/preview_persistence.py
+      - name: Isolated schema-5 to schema-6 migration and recovery rehearsal
+        run: |
+          sudo --preserve-env=CI,GITHUB_ACTIONS,GITHUB_SHA,GITHUB_RUN_NUMBER,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 tests/schema_transition_rehearsal.py
       - name: Export tested server image
         run: |
           set -euo pipefail

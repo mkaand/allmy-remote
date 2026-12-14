@@ -110,9 +110,9 @@ class InstallerPolicy(unittest.TestCase):
                     raise RuntimeError("interrupted")
                 real_copy(source, destination, expected, permissions)
                 copied.append(destination.name)
-            with patch.object(m, "ROOT", root), patch.object(m, "SHARED", shared), \\
-                    patch.object(m, "root_dir"), patch.object(m, "protected"), \\
-                    patch.object(m, "require_stable_transition_idle"), patch.object(m, "run") as run:
+            with (patch.object(m, "ROOT", root), patch.object(m, "SHARED", shared),
+                  patch.object(m, "root_dir"), patch.object(m, "protected"),
+                  patch.object(m, "require_stable_transition_idle"), patch.object(m, "run") as run):
                 if mode == "unknown":
                     (installed / "allmy-agent").write_bytes(b"unknown")
                     with self.assertRaisesRegex(RuntimeError, "Installed binary differs"):

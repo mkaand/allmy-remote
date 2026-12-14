@@ -98,7 +98,7 @@ func (b *helperUIBridge) apply(s agent.HelperLocalStatus, available func() bool,
 			closeIndicator()
 		}
 	}
-	if b.stopping || b.failed || !available() {
+	if b.stopping || b.failed || s.Retired || !available() {
 		b.stopping = true
 		return agent.HelperLocalStop
 	}

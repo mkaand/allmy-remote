@@ -23,6 +23,7 @@ type HelperLocalControl struct {
 	generation uint64
 	active     *helperLocalLease
 	failed     bool
+	retired    bool
 }
 
 type helperLocalLease struct {
@@ -38,6 +39,7 @@ type HelperLocalStatus struct {
 	Active     bool
 	Stopping   bool
 	Failed     bool
+	Retired    bool
 }
 
 // SetAvailable is driven only by the matching live local UI and standard
@@ -50,7 +52,7 @@ func (c *HelperLocalControl) SetAvailable(available bool) {
 	if !available {
 		c.stopLocked()
 	}
-	c.available = available && !c.failed && (c.active == nil || !c.active.stopping)
+	c.available = available && !c.failed && !c.retired && (c.active == nil || !c.active.stopping)
 }
 
 func (c *HelperLocalControl) stopLocked() {
@@ -61,6 +63,15 @@ func (c *HelperLocalControl) stopLocked() {
 			close(lease.ready)
 		}
 	}
+}
+
+// Retire permanently withdraws this runtime. A late first poll cannot
+// rearm a retired coordinator, even before any lease was created.
+func (c *HelperLocalControl) Retire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retired = true
+	c.stopLocked()
 }
 
 func (c *HelperLocalControl) Stop() {
@@ -84,7 +95,7 @@ func (c *HelperLocalControl) TransportLost() {
 func (c *HelperLocalControl) Status() HelperLocalStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := HelperLocalStatus{Failed: c.failed}
+	s := HelperLocalStatus{Failed: c.failed, Retired: c.retired}
 	if l := c.active; l != nil {
 		s.Generation = l.id
 		s.Pending = !l.acked && !l.stopping

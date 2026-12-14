@@ -62,8 +62,8 @@ func readHelperIPC(r io.Reader) (helperIPCFrame, error) {
 		// Pending, active and stopping are mutually exclusive. Failure
 		// requires a draining reservation; it cannot advertise idle.
 		phase := f.flags & 7
-		if f.flags&^byte(15) != 0 || (phase != 0 && phase != 1 && phase != 2 && phase != 4) ||
-			(f.generation == 0) != (phase == 0) || (f.flags&8 != 0 && phase != 4) {
+		if f.flags&^byte(31) != 0 || (phase != 0 && phase != 1 && phase != 2 && phase != 4) ||
+			(f.generation == 0) != (phase == 0) || (f.flags&8 != 0 && phase != 4) || (f.flags&16 != 0 && (phase == 1 || phase == 2)) {
 			return helperIPCFrame{}, errHelperIPC
 		}
 	default:
@@ -102,6 +102,9 @@ func helperIPCStatusFrame(c *HelperLocalControl, sequence uint64) helperIPCFrame
 	}
 	if s.Failed {
 		f.flags |= 8
+	}
+	if s.Retired {
+		f.flags |= 16
 	}
 	return f
 }
@@ -147,11 +150,17 @@ func serveHelperLocalIPC(ctx context.Context, conn net.Conn, c *HelperLocalContr
 			} else if previous == 0 {
 				c.SetAvailable(true)
 			} else if withdrawn || !c.Hooks().Available() {
-				return ErrDenied
+				if !c.Status().Retired {
+					return ErrDenied
+				}
 			}
 		case helperIPCAck:
 			if withdrawn || !c.AcknowledgeIndicator(f.generation) {
-				return ErrDenied
+				// Retirement may race an ACK already sent by the GUI.
+				// Return the retired state without authorizing that lease.
+				if !c.Status().Retired {
+					return ErrDenied
+				}
 			}
 		case helperIPCStop:
 			withdrawn = true
@@ -160,8 +169,14 @@ func serveHelperLocalIPC(ctx context.Context, conn net.Conn, c *HelperLocalContr
 			return errHelperIPC
 		}
 		previous = f.sequence
-		if err := writeHelperIPC(conn, helperIPCStatusFrame(c, previous)); err != nil {
+		status := helperIPCStatusFrame(c, previous)
+		if err := writeHelperIPC(conn, status); err != nil {
 			return err
+		}
+		if status.flags == 16 {
+			// Retired and idle is a final cleanup observation. No
+			// later message may enable this coordinator.
+			return nil
 		}
 	}
 }

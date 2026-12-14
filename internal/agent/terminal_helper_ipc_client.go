@@ -95,6 +95,13 @@ func RunHelperLocalIPCClient(ctx context.Context, conn net.Conn, handle func(con
 			Active:     reply.flags&2 != 0,
 			Stopping:   reply.flags&4 != 0,
 			Failed:     reply.flags&8 != 0,
+			Retired:    reply.flags&16 != 0,
+		}
+		if status.Retired && !next.Retired {
+			return errHelperIPC
+		}
+		if next.Retired {
+			withdrawn = true
 		}
 		if next.Generation != 0 {
 			if next.Generation < largest || (current == 0 && next.Generation == largest) ||

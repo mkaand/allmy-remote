@@ -257,7 +257,7 @@ func TestDeviceMigrationFromV1(t *testing.T) {
 	if err := s.InitAdmin(context.Background(), "test-password-long"); err != nil {
 		t.Fatal(err)
 	}
-	for _, query := range []string{"DROP TABLE devices", "DROP TABLE enrollment_grants", "PRAGMA user_version=1"} {
+	for _, query := range []string{"DROP TABLE terminal_helper_credentials", "DROP TABLE devices", "DROP TABLE enrollment_grants", "PRAGMA user_version=1"} {
 		if _, err := s.db.Exec(query); err != nil {
 			t.Fatal(err)
 		}
@@ -286,6 +286,7 @@ func TestWindowsEnrollmentAndV2Migration(t *testing.T) {
 	}
 	// Recreate the exact v2 device table with an existing legacy row.
 	for _, query := range []string{
+		"DROP TABLE terminal_helper_credentials",
 		"ALTER TABLE devices DROP COLUMN icon",
 		"ALTER TABLE devices DROP COLUMN platform",
 		"INSERT INTO devices(id,name,credential_hash,created_at) VALUES('legacy','Legacy mock',zeroblob(32),1)",
@@ -457,6 +458,7 @@ func TestDeviceMetadataMigrationFromV3(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
+		"DROP TABLE terminal_helper_credentials",
 		"ALTER TABLE devices DROP COLUMN icon",
 		"INSERT INTO devices(id,name,credential_hash,created_at,platform,last_seen) VALUES('legacy','Legacy Windows',zeroblob(32),1,'windows',2)",
 		"PRAGMA user_version=3",

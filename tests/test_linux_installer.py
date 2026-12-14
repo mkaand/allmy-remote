@@ -1,5 +1,6 @@
 """Offline installation policy and trust-boundary tests; no host mutation."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -82,6 +83,80 @@ class InstallerPolicy(unittest.TestCase):
             self.assertFalse(m.bootstrap_target_state(path, None, current))
             with self.assertRaisesRegex(RuntimeError, "missing"):
                 m.bootstrap_target_state(path, previous, current)
+
+    def exercise_stable_transition(self, mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            installed = root / "installed"
+            installed.mkdir()
+            shared = {str(installed / name): name for name in m.SHARED.values()}
+            files, entries = {}, {}
+            for dest, name in shared.items():
+                target = Path(dest)
+                target.write_bytes(("old-" + name).encode())
+                (bundle / name).write_bytes(("new-" + name if name in m.BINARIES else "old-" + name).encode())
+                files[name] = m.digest(target)
+                entries[name] = m.digest(bundle / name)
+            record = root / "installation.json"
+            initial = {"uid": "1000", "state": "installed",
+                       "version": "v0.2.0-preview.177.1", "files": files}
+            record.write_text(json.dumps(initial))
+            real_copy = m.copy_bootstrap_file
+            copied = []
+            def copy(source, destination, expected, permissions):
+                if mode == "interrupt" and len(copied) == 1:
+                    raise RuntimeError("interrupted")
+                real_copy(source, destination, expected, permissions)
+                copied.append(destination.name)
+            with patch.object(m, "ROOT", root), patch.object(m, "SHARED", shared), \\
+                    patch.object(m, "root_dir"), patch.object(m, "protected"), \\
+                    patch.object(m, "require_stable_transition_idle"), patch.object(m, "run") as run:
+                if mode == "unknown":
+                    (installed / "allmy-agent").write_bytes(b"unknown")
+                    with self.assertRaisesRegex(RuntimeError, "Installed binary differs"):
+                        m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "a" * 64)
+                    self.assertEqual(json.loads(record.read_text()), initial)
+                    run.assert_not_called()
+                    return
+                if mode == "unit":
+                    entries[m.UPDATE_UNITS[0]] = "f" * 64
+                    with self.assertRaisesRegex(RuntimeError, "unit change"):
+                        m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "a" * 64)
+                    self.assertEqual(json.loads(record.read_text()), initial)
+                    run.assert_not_called()
+                    return
+                if mode == "interrupt":
+                    with patch.object(m, "copy_bootstrap_file", side_effect=copy):
+                        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                            m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "a" * 64)
+                    pending = json.loads(record.read_text())
+                    self.assertEqual(pending["state"], "stable-transition-pending")
+                    with self.assertRaisesRegex(RuntimeError, "same verified bundle"):
+                        m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "b" * 64)
+                    self.assertEqual(json.loads(record.read_text()), pending)
+                m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "a" * 64)
+                result = json.loads(record.read_text())
+                self.assertEqual(result["state"], "installed")
+                self.assertEqual(result["version"], "v0.2.1")
+                for dest, name in shared.items():
+                    self.assertEqual(m.digest(dest), entries[name] if name in m.BINARIES else files[name])
+                    self.assertEqual(result["files"][name], m.digest(dest))
+                self.assertEqual({p.name for p in installed.iterdir()}, set(shared.values()))
+                with self.assertRaisesRegex(RuntimeError, "Initialized preview"):
+                    m.stable_transition_locked(bundle, entries, "v0.2.1", "1000", "a" * 64)
+
+    def test_initialized_preview_stable_transition(self):
+        for mode in ("success", "interrupt", "unknown", "unit"):
+            with self.subTest(mode=mode):
+                self.exercise_stable_transition(mode)
+
+    def test_transition_requires_quiescent_updater(self):
+        for active in ("active", "activating", "failed", "deactivating"):
+            with self.subTest(active=active), patch.object(m, "run", side_effect=["loaded", active]):
+                with self.assertRaisesRegex(RuntimeError, "Stop the updater"):
+                    m.require_stable_transition_idle("1000")
 
     def test_checksum_manifest_rejects_tampering_and_extra_file(self):
         # Exercise parser with synthetic files; root ownership checked by

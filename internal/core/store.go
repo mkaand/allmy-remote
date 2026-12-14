@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 type Store struct {
 	db      *sql.DB
@@ -159,6 +159,20 @@ func (s *Store) initialize(ctx context.Context, migrate bool) error {
 		var integrity string
 		if err = tx.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
 			return errors.New("migration integrity check failed")
+		}
+		fallthrough
+	case 5:
+		// Add only the separate helper credential hash table. Existing
+		// ordinary identities and enrollment records remain unchanged.
+		if _, err = tx.ExecContext(ctx, helperCredentialTable); err != nil {
+			return err
+		}
+		var integrity string
+		if err = tx.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil || integrity != "ok" {
+			return errors.New("migration integrity check failed")
+		}
+		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=6"); err != nil {
+			return err
 		}
 	case schemaVersion:
 	default:

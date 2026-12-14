@@ -124,7 +124,7 @@ func (u *nativeUI) initAppearance() {
 	p.smallFont = makeFont(u.dpi, 13, 400)
 	p.titleFont = makeFont(u.dpi, 26, 600)
 	p.buttonFont = makeFont(u.dpi, 15, 600)
-	for _, h := range []uintptr{p.subtitle, p.serverLabel, p.grantLabel, p.origin, u.server, u.grant, u.status, p.themeLabel} {
+	for _, h := range []uintptr{p.subtitle, p.serverLabel, p.grantLabel, p.origin, u.server, u.grant, u.status, u.elevatedStatus, p.themeLabel} {
 		if p.bodyFont != 0 {
 			user32.NewProc("SendMessageW").Call(h, 0x0030, p.bodyFont, 1)
 		}
@@ -302,7 +302,7 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		fill, stroke, fg = c.accent, c.accent, c.onAccent
 	case idStop:
 		fg, stroke = c.accent, c.accent
-	case idUnpair:
+	case idUnpair, idWithdrawHelper:
 		fg = c.danger
 	case idLight, idAuto, idDark:
 		mode := map[uint32]string{idLight: "light", idAuto: "auto", idDark: "dark"}[d.ID]
@@ -317,13 +317,15 @@ func (u *nativeUI) drawControl(ptr uintptr) bool {
 		stroke = c.accent
 	}
 	rounded(d.DC, r, int32(12*u.dpi/96), fill, stroke)
-	if d.ID == idStartup || d.ID == idTray || d.ID == idAutoUpdate {
+	if d.ID == idStartup || d.ID == idTray || d.ID == idAutoUpdate || d.ID == idRemoteTerminal {
 		on := u.startEnabled
 		detail := "Connect automatically at sign-in"
 		if d.ID == idTray {
 			on, detail = p.minimize, "Keep running in the notification area"
 		} else if d.ID == idAutoUpdate {
 			on, detail = u.autoUpdateEnabled, "Install new versions automatically"
+		} else if d.ID == idRemoteTerminal {
+			on, detail = u.terminalEnabled, "Allow remote shell as this user"
 		}
 		s := func(n int) int32 { return int32(n * u.dpi / 96) }
 		name := uiRect{r.Left + s(14), r.Top + s(7), r.Right - s(66), r.Top + s(29)}
@@ -363,12 +365,15 @@ func (u *nativeUI) layoutAppearance() {
 	move(u.startup, 22, 397, 452, 48)
 	move(p.trayToggle, 22, 450, 452, 48)
 	move(u.autoUpdateButton, 22, 503, 452, 48)
-	move(p.themeLabel, 22, 565, 132, 28)
-	move(p.light, 156, 560, 100, 36)
-	move(p.auto, 262, 560, 100, 36)
-	move(p.dark, 368, 560, 106, 36)
-	move(u.unpair, 22, 610, 220, 36)
-	move(u.exit, 254, 610, 220, 36)
-	move(p.footer, 22, 658, 452, 24)
-	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(728-offset), 0x16)
+	move(u.terminalButton, 22, 556, 452, 48)
+	move(u.elevatedStatus, 22, 615, 290, 38)
+	move(u.elevatedStop, 320, 612, 154, 36)
+	move(p.themeLabel, 22, 664, 132, 28)
+	move(p.light, 156, 659, 100, 36)
+	move(p.auto, 262, 659, 100, 36)
+	move(p.dark, 368, 659, 106, 36)
+	move(u.unpair, 22, 709, 220, 36)
+	move(u.exit, 254, 709, 220, 36)
+	move(p.footer, 22, 757, 452, 24)
+	user32.NewProc("SetWindowPos").Call(u.hwnd, 0, 0, 0, px(520), px(827-offset), 0x16)
 }

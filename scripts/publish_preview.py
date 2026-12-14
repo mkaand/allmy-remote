@@ -11,7 +11,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from verify_release import DIGEST, REPO, SOURCE, check_ci_store, ci_identity, inspect_image, require
+from verify_release import (DIGEST, REPO, SOURCE, check_ci_store, ci_identity,
+                            inspect_image, require, version_order)
 
 IMAGE = "ghcr.io/" + REPO
 REGISTRY = "https://ghcr.io"
@@ -196,10 +197,15 @@ def previous_sequence(previous, identity):
             and obj["Os"] == "linux" and obj["Architecture"] == "amd64" and ref in obj.get("RepoDigests", [])
             and labels.get("org.opencontainers.image.source") == SOURCE
             and labels.get("io.allmy.remote.schema") == str(identity["expected_schema"])
-            and re.fullmatch(r"[1-9][0-9]{0,14}", seq)
-            and labels.get("org.opencontainers.image.version") == "0.2.0-preview." + seq,
+            and re.fullmatch(r"[1-9][0-9]{0,14}", seq),
             "Cannot establish previous preview identity")
+    try:
+        previous_version = version_order(labels.get("org.opencontainers.image.version"), int(seq))
+    except RuntimeError:
+        raise RuntimeError("Cannot establish previous preview identity") from None
     require(int(seq) < identity["sequence"], "Non-increasing preview sequence")
+    require(version_order(identity["version"], identity["sequence"]) > previous_version,
+            "Non-increasing public version")
 
 
 def main():

@@ -104,3 +104,17 @@ For review in 3A.4 after secure media transport: responsive device-card thumbnai
 ### Sprint 3A.4 dashboard and viewer
 
 Responsive two-column/single-column device grid, active-session-only canvas, expand/reduce and Stop, explicit server capability gating and native Diagnostics entry. Performance work removes the sequential startup session request, reuses equal registry snapshots, and revalidates immutable embedded public assets with ETags. Existing AllMy Theme Controls and stored Light/Dark/Auto preferences remain. CI includes browser readiness/transfer/request-count measurements and synthetic JPEG viewer lifecycle. No production enablement or deployment; handoff before 3A.5 after software CI acceptance.
+
+## Current owner decisions (2026-12-13)
+
+- OP-85 Remote Terminal remains active, including separately authorized
+  Administrator/root mode. No production activation before acceptance.
+- OP-86: [TPM credential resilience](tpm-credential-resilience.md), separate
+  backlog item after OP-85. Preserve the existing security policy pending review.
+- Public release naming moves to v0.2.1, v0.2.2, v0.2.3, etc. See
+  [stable release transition](stable-release-transition.md). No further
+  preview-named public release; no publication until transition gates pass.
+
+## Current release scope (owner decision, 2026-12-14)
+
+v0.2.1: Dashboard, Standard Terminal (ordinary user), coordinated Windows/Linux agent updates and stable server transition. Elevated Terminal launcher/switch/activation are deferred to a separate block, not deleted or accepted. Existing isolated helper code is not a production feature. Preserve the disabled defaults, explicit local authorization and independent release/production approval gates. No new preview-numbered public releases.

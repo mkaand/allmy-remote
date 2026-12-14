@@ -84,12 +84,11 @@ func (u *nativeUI) windowsUpdatePreferenceChanged() {
 }
 
 func (u *nativeUI) idleForWindowsUpdate() bool {
-	if u.exiting || u.preview != nil || u.remotePrompt {
-		return false
-	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.remoteOffer == nil
+	return interactiveUpdateIdle(u.exiting, u.terminalReconnect, u.busy && u.cancel == nil,
+		u.preview != nil || u.remotePrompt || u.remoteOffer != nil,
+		u.terminalOffer != nil || u.terminalActive != nil || u.helper.busy() || u.helper.attached())
 }
 
 func (u *nativeUI) windowsUpdateRestartMode() windowsRestartMode {

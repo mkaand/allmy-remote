@@ -30,6 +30,17 @@ class AgentPublication(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Incomplete"):
             m.verify_view(view, TAG, assets, True)
 
+    def test_stable_release_category(self):
+        tag = "agent-v0.2.1"
+        assets = {name: 42 for name in m.NAMES}
+        view = {"tagName": tag, "isDraft": False, "isPrerelease": False,
+                "targetCommitish": REV,
+                "assets": [{"name": k, "size": v} for k, v in assets.items()]}
+        m.verify_view(view, tag, assets, False)
+        view["isPrerelease"] = True
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            m.verify_view(view, tag, assets, False)
+
     def test_tag_must_match_revision(self):
         value = {"ref": "refs/tags/" + TAG, "object": {"type": "commit", "sha": REV}}
         with patch.object(m, "gh", return_value=json.dumps(value)):

@@ -107,7 +107,7 @@ type Candidate struct {
 	signature   []byte
 }
 
-// Discover returns nil, nil when no newer preview is published. It never
+// Discover returns nil, nil when no newer supported release is published. It never
 // trusts API-provided URLs and does not fall back to an older release when
 // the highest advertised candidate fails validation.
 func (s Source) Discover(ctx context.Context, current, platform string, serverSequence uint64, key ed25519.PublicKey) (*Candidate, error) {
@@ -130,11 +130,11 @@ func (s Source) Discover(ctx context.Context, current, platform string, serverSe
 	best := old
 	for i := range releases {
 		r := &releases[i]
-		if r.Draft || !r.Prerelease || !strings.HasPrefix(r.Tag, tagPrefix+"v") {
+		if r.Draft || !strings.HasPrefix(r.Tag, tagPrefix+"v") {
 			continue
 		}
 		v, err := ParseVersion(strings.TrimPrefix(r.Tag, tagPrefix))
-		if err == nil && v.NewerThan(best) {
+		if err == nil && r.Prerelease == (v.Patch == 0) && v.NewerThan(best) {
 			selected, best = r, v
 		}
 	}

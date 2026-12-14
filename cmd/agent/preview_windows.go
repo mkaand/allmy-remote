@@ -57,13 +57,19 @@ type localPreview struct {
 	ws              string
 }
 
-// Only the active physical console and its ordinary input desktop are allowed.
-// Never switch desktops or request access beyond the read-only name query.
-func localDesktop() bool {
+// The terminal may use the logged-in active physical console even while
+// its input desktop is locked. Desktop capture keeps its stricter gate.
+func localConsoleSession() bool {
 	var session uint32
 	ok, _, _ := kernel32.NewProc("ProcessIdToSessionId").Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&session)))
 	active, _, _ := kernel32.NewProc("WTSGetActiveConsoleSessionId").Call()
-	if ok == 0 || session == 0 || active != uintptr(session) {
+	return ok != 0 && session != 0 && active == uintptr(session)
+}
+
+// Only the active physical console and its ordinary input desktop are allowed.
+// Never switch desktops or request access beyond the read-only name query.
+func localDesktop() bool {
+	if !localConsoleSession() {
 		return false
 	}
 	desktop, _, _ := user32.NewProc("OpenInputDesktop").Call(0, 0, 0x0001)
@@ -73,7 +79,7 @@ func localDesktop() bool {
 	defer user32.NewProc("CloseDesktop").Call(desktop)
 	var name [64]uint16
 	var needed uint32
-	ok, _, _ = user32.NewProc("GetUserObjectInformationW").Call(desktop, 2, uintptr(unsafe.Pointer(&name[0])), unsafe.Sizeof(name), uintptr(unsafe.Pointer(&needed)))
+	ok, _, _ := user32.NewProc("GetUserObjectInformationW").Call(desktop, 2, uintptr(unsafe.Pointer(&name[0])), unsafe.Sizeof(name), uintptr(unsafe.Pointer(&needed)))
 	return ok != 0 && needed > 0 && needed <= uint32(unsafe.Sizeof(name)) && strings.EqualFold(windows.UTF16ToString(name[:]), "Default")
 }
 
@@ -358,7 +364,7 @@ func (u *nativeUI) finishPreview(p *localPreview) {
 }
 
 func (u *nativeUI) openPreview() {
-	if u.preview != nil || u.exiting || u.remotePrompt {
+	if u.preview != nil || u.exiting || u.remotePrompt || u.terminalActive != nil || u.helper.busy() {
 		return
 	}
 	if !alert(u.hwnd, "Capture the primary display for a local preview? The image stays in this process and is never sent or saved. Close, minimize or Stop ends capture.", true) {
@@ -371,7 +377,7 @@ func (u *nativeUI) openPreview() {
 // A red tray status and Stop menu replace the old foreground window.
 // Desktop/session safety gates remain.
 func (u *nativeUI) openRemotePreview(parent context.Context, run func(context.Context, func() bool) error) {
-	if run == nil || parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
+	if run == nil || parent.Err() != nil || u.preview != nil || u.terminalActive != nil || u.helper.busy() || u.exiting || !localDesktop() || !u.tray || u.remoteIcon == 0 {
 		writeRemoteDiagnostic(u.path, "remote_preview_gate_unavailable")
 		return
 	}
@@ -386,7 +392,7 @@ func (u *nativeUI) openCapture(parent context.Context, remote func(context.Conte
 			alert(u.hwnd, message, false)
 		}
 	}
-	if parent.Err() != nil || u.preview != nil || u.exiting || !localDesktop() {
+	if parent.Err() != nil || u.preview != nil || u.terminalActive != nil || u.helper.busy() || u.exiting || !localDesktop() {
 		warn("Active unlocked local console required.")
 		return
 	}

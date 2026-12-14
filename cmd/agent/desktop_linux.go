@@ -13,6 +13,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,12 +38,14 @@ var linuxDarkLogo []byte
 var guiBuild = "0"
 
 type desktopEvent struct {
-	kind   string
-	state  agent.State
-	exists bool
-	text   string
-	err    error
-	remote *linuxRemoteOffer
+	kind     string
+	state    agent.State
+	exists   bool
+	text     string
+	err      error
+	remote   *linuxRemoteOffer
+	terminal *linuxTerminalOffer
+	helper   net.Conn // independently authenticated launcher stream
 }
 
 func cbool(value bool) C.int {
@@ -120,6 +123,10 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 	var cancel, cancelKeyring context.CancelFunc
 	var keyringErr error
 	var remote *linuxRemoteOffer
+	var terminalSession *linuxTerminalOffer
+	var helper helperUIBridge
+	defer helper.forceClose()
+	terminalPreference, terminalReconnect := false, false
 	var installResult *linuxUpdateResult
 	var restartMode linuxRestartMode
 	var updateTimer *time.Timer
@@ -149,6 +156,12 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 			C.desktop_remote_close()
 		}
 	}
+	stopTerminal := func() {
+		helper.stop()
+		if terminalSession != nil {
+			terminalSession.cancel()
+		}
+	}
 	var retryTimer *time.Timer
 	retries := 0
 	defer func() {
@@ -158,6 +171,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 	}()
 	refresh := func() {
 		C.desktop_set_state(cbool(ready), cbool(state.Valid()), cbool(busy), cbool(running))
+		C.desktop_terminal_sensitive(cbool(ready && state.Valid() && !quitting && !terminalReconnect && (!busy || running) && remote == nil))
 		desktopText(keyringActionLabel(keyringErr), func(raw *C.char) { C.desktop_set_keyring_action(raw) })
 	}
 	load := func(interactive bool) {
@@ -196,6 +210,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 		refresh()
 		s := state
 		x11Consent := linuxX11Consent(s)
+		terminalEnabled := terminalPreference && linuxTerminalEnabled(s)
 		go func() {
 			probeErr := capture.PortalCapability(work)
 			if x11Consent && capture.X11Available(work) {
@@ -217,7 +232,13 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 					runLinuxRemoteOffer(control, s, request, publish, readyMode)
 				}
 			}
-			err := agent.RunWithMedia(work, s, http.DefaultClient, report, telemetry.LinuxCollector(), handle)
+			var handleTerminal agent.TerminalHandler
+			if terminalEnabled {
+				handleTerminal = func(control context.Context, request agent.TerminalRequest) {
+					runLinuxTerminalOffer(control, s, request, publish)
+				}
+			}
+			err := agent.RunWithInteractive(work, s, http.DefaultClient, report, telemetry.LinuxCollector(), handle, handleTerminal)
 			publish(desktopEvent{kind: "stopped", err: err})
 		}()
 	}
@@ -256,8 +277,10 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 	quit := func() {
 		stopUpdate()
 		quitting = true
+		terminalReconnect = false
 		readyMode.Enable(false)
 		stopRemote()
+		stopTerminal()
 		if retryTimer != nil {
 			retryTimer.Stop()
 		}
@@ -270,6 +293,10 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 		if busy {
 			desktopStatus("Stopping…")
 		}
+	}
+	helperAvailable := func() bool {
+		return ready && running && cancel != nil && !quitting && !terminalReconnect && state.Valid() &&
+			terminalPreference && linuxTerminalEnabled(state) && remote == nil && terminalSession == nil
 	}
 	load(false)
 	delay := agentupdate.StartupDelay()
@@ -313,6 +340,8 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 					keyringErr = event.err
 					ready = event.err == nil
 					state = event.state
+					terminalPreference = linuxTerminalEnabled(state)
+					C.desktop_set_terminal(cbool(terminalPreference))
 					C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
 					readyPreference = linuxReadyMode(state)
 					C.desktop_set_ready_mode(cbool(readyPreference))
@@ -354,6 +383,8 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						desktopStatus(event.err.Error())
 					} else {
 						state = event.state
+						terminalPreference = linuxTerminalEnabled(state)
+						C.desktop_set_terminal(cbool(terminalPreference))
 						C.desktop_set_x11_consent(cbool(linuxX11Consent(state)))
 						readyPreference = linuxReadyMode(state)
 						C.desktop_set_ready_mode(cbool(readyPreference))
@@ -368,6 +399,8 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						desktopStatus(event.err.Error())
 					} else {
 						state = agent.State{}
+						terminalPreference = false
+						C.desktop_set_terminal(0)
 						C.desktop_set_x11_consent(0)
 						readyPreference = false
 						readyMode.Enable(false)
@@ -377,15 +410,22 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						C.desktop_set_startup(0)
 						desktopStatus("Local enrollment removed. Revoke the device in the dashboard.")
 					}
+				case "helper-attach":
+					// Only a trusted launcher may publish an authenticated stream.
+					if helperAvailable() {
+						helper.attach(ctx, event.helper, func() { C.desktop_wake() })
+					} else if event.helper != nil {
+						_ = event.helper.Close()
+					}
 				case "ready-status":
 					desktopText(event.text, func(raw *C.char) { C.desktop_set_ready_status(raw) })
 				case "status":
-					if !quitting {
+					if !quitting && terminalSession == nil && !helper.busy() {
 						desktopStatus(event.text)
 					}
 				case "remote-offer":
 					offer := event.remote
-					if offer == nil || offer.ctx.Err() != nil || quitting || !running || remote != nil {
+					if offer == nil || offer.ctx.Err() != nil || quitting || !running || remote != nil || terminalSession != nil || helper.busy() || terminalReconnect {
 						if offer != nil {
 							offer.cancel()
 						}
@@ -405,15 +445,42 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 							desktopStatus(event.text)
 						}
 					}
+				case "terminal-offer":
+					offer := event.terminal
+					if offer == nil || offer.ctx.Err() != nil || quitting || !running || terminalReconnect ||
+						!terminalPreference || !linuxTerminalEnabled(state) || remote != nil || terminalSession != nil || helper.busy() {
+						if offer != nil {
+							offer.cancel()
+						}
+						break
+					}
+					terminalSession = offer
+					if C.desktop_terminal_open() == 0 {
+						stopTerminal()
+					} else {
+						offer.ready <- struct{}{}
+					}
+				case "terminal-ended":
+					if terminalSession == event.terminal {
+						C.desktop_terminal_close()
+						terminalSession = nil
+						if event.text != "" && !quitting {
+							desktopStatus(event.text)
+						}
+					}
 				case "stopped":
 					stopRemote()
+					stopTerminal()
 					busy, running = false, false
 					readyMode.Enable(false)
 					if cancel != nil {
 						cancel()
 						cancel = nil
 					}
-					if event.err != nil {
+					if terminalReconnect && !quitting {
+						terminalReconnect = false
+						connect()
+					} else if event.err != nil {
 						desktopStatus(event.err.Error())
 					} else {
 						desktopStatus("Disconnected.")
@@ -424,10 +491,16 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				draining = false
 			}
 		}
+		helper.dispatch(helperAvailable, func() bool {
+			return C.desktop_terminal_open_mode(1) != 0
+		}, func() { C.desktop_terminal_close() })
+		desktopText("Elevated Terminal: "+helper.lifecycleLabel(), func(raw *C.char) {
+			C.desktop_set_elevated(raw, cbool(!quitting && helper.canWithdraw()))
+		})
 		if ctx.Err() != nil && !quitting {
 			quit()
 		}
-		if quitting && !busy && remote == nil {
+		if quitting && !busy && remote == nil && terminalSession == nil && !helper.attached() {
 			return finish()
 		}
 		for action := C.desktop_next_action(); action != 0; action = C.desktop_next_action() {
@@ -470,8 +543,10 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 			case C.ACTION_CONNECT:
 				connect()
 			case C.ACTION_DISCONNECT:
+				terminalReconnect = false
 				readyMode.Enable(false)
 				stopRemote()
+				stopTerminal()
 				if cancel != nil {
 					cancel()
 					desktopStatus("Disconnecting…")
@@ -481,7 +556,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 					load(true)
 				}
 			case C.ACTION_UNPAIR:
-				if ready && !busy && state.Valid() && C.desktop_confirm_unpair() != 0 {
+				if ready && !busy && !helper.busy() && !helper.attached() && state.Valid() && C.desktop_confirm_unpair() != 0 {
 					busy = true
 					refresh()
 					go func() {
@@ -497,6 +572,9 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						}
 						if err == nil {
 							err = setLinuxReadyMode(current, false)
+						}
+						if err == nil {
+							err = setLinuxTerminal(current, false)
 						}
 						if err == nil {
 							err = clearLinuxEnrollment()
@@ -530,6 +608,37 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 						updateImmediate = false
 						scheduleUpdate(0)
 					}
+				}
+			case C.ACTION_TERMINAL_PREF:
+				enabled := C.desktop_terminal() != 0
+				if !ready || !state.Valid() || terminalReconnect || remote != nil || (busy && !running) ||
+					(enabled && !terminalPreference && C.desktop_confirm_terminal() == 0) {
+					C.desktop_set_terminal(cbool(terminalPreference))
+					continue
+				}
+				if err := setLinuxTerminal(state, enabled); err != nil {
+					C.desktop_set_terminal(cbool(terminalPreference))
+					desktopStatus("Could not save Remote Terminal preference.")
+					continue
+				}
+				terminalPreference = enabled
+				if !enabled {
+					stopTerminal()
+				}
+				if running && cancel != nil {
+					terminalReconnect = true
+					readyMode.Enable(false)
+					cancel()
+				}
+				refresh()
+			case C.ACTION_TERMINAL_STOP:
+				stopTerminal()
+			case C.ACTION_HELPER_WITHDRAW:
+				if helper.canWithdraw() {
+					helper.stop()
+					desktopText("Elevated Terminal: "+helper.lifecycleLabel(), func(raw *C.char) {
+						C.desktop_set_elevated(raw, 0)
+					})
 				}
 			case C.ACTION_THEME:
 				next := C.GoString(C.desktop_theme())
@@ -579,7 +688,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				quit()
 			}
 		}
-		if quitting && !busy && remote == nil {
+		if quitting && !busy && remote == nil && terminalSession == nil && !helper.attached() {
 			return finish()
 		}
 		if updateDone != nil {
@@ -590,7 +699,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 				updateDone, updateCtx, updateCancel = nil, nil, nil
 				pendingRecovery = result.pending || result.retryRecovery
 				eligible := result.pending || (result.prepared != nil && !cancelled && autoUpdateEnabled && loadLinuxAutoUpdate() && state.Valid() && state.Origin == result.origin)
-				if eligible && !quitting && remote == nil && (!busy || running) {
+				if eligible && interactiveUpdateIdle(quitting, terminalReconnect, busy && (!running || cancel == nil), remote != nil, terminalSession != nil || helper.busy() || helper.attached()) {
 					installResult = &result
 					restartMode = linuxRestartMode{hidden: C.desktop_visible() == 0, connect: running}
 					quit()
@@ -606,7 +715,7 @@ func runLinuxDesktop(auto bool, restart *linuxRestartMode) error {
 			default:
 			}
 		}
-		if quitting && !busy && remote == nil {
+		if quitting && !busy && remote == nil && terminalSession == nil && !helper.attached() {
 			return finish()
 		}
 		C.desktop_wait()
@@ -627,6 +736,14 @@ func linuxDesktopSmoke() error {
 	C.desktop_set_auto_update(0)
 	if C.desktop_auto_update() != 0 {
 		return errors.New("Auto Update switch did not turn off")
+	}
+	C.desktop_set_terminal(1)
+	if C.desktop_terminal() != 1 {
+		return errors.New("Remote Terminal switch did not turn on")
+	}
+	C.desktop_set_terminal(0)
+	if C.desktop_terminal() != 0 {
+		return errors.New("Remote Terminal switch did not turn off")
 	}
 	desktopApplyTheme("light")
 	desktopApplyTheme("dark")

@@ -86,10 +86,12 @@ def verify_bundle(path, manifest_hash):
 def bundle_version(bundle):
     lines = (bundle / "BUILD-INFO").read_text(encoding="ascii").splitlines()
     require(len(lines) == 3 and
-            re.fullmatch(r"version=v0[.]2[.]0-preview[.][1-9][0-9]*[.][1-9][0-9]*", lines[0]) and
+            re.fullmatch(r"version=v0[.]2[.](?:0-preview[.][1-9][0-9]{0,19}[.][1-9][0-9]{0,19}|[1-9][0-9]{0,19})", lines[0]) and
             re.fullmatch(r"revision=[0-9a-f]{40}", lines[1]) and
             lines[2] == "platform=linux/amd64", "Invalid agent build identity")
-    return lines[0].split("=", 1)[1]
+    version = lines[0].split("=", 1)[1]
+    version_tuple(version)
+    return version
 
 def install_update_units(bundle, uid):
     for name in UPDATE_UNITS:
@@ -233,11 +235,16 @@ def install(args):
     print("INSTALL PASS. Launch AllMy Remote as the desktop user; pair and opt in locally.")
 
 def version_tuple(version):
-    match = re.fullmatch(r"v0[.]2[.]0-preview[.]([1-9][0-9]*)[.]([1-9][0-9]*)", version)
-    require(match is not None, "Invalid preview version")
+    stable = re.fullmatch(r"v0[.]2[.]([1-9][0-9]{0,19})", version)
+    if stable:
+        patch = int(stable[1])
+        require(patch < 2**64, "Stable version overflow")
+        return (1, patch, 0)
+    match = re.fullmatch(r"v0[.]2[.]0-preview[.]([1-9][0-9]{0,19})[.]([1-9][0-9]{0,19})", version)
+    require(match is not None, "Invalid preview or stable version")
     values = tuple(map(int, match.groups()))
     require(all(n < 2**64 for n in values), "Preview version overflow")
-    return values
+    return (0, *values)
 
 
 def atomic_record(path, data):
@@ -406,6 +413,109 @@ def bootstrap_locked(bundle, entries, version, uid, manifest_sha):
     print("BOOTSTRAP PASS. Existing enrollment and portal retained. Launch AllMy Remote as the desktop user.")
 
 
+def require_stable_transition_idle(uid):
+    # The maintenance caller stops only the update socket/service before
+    # taking the locks. Do not enable/disable or silently restart them here.
+    for suffix in (".socket", ".service"):
+        unit = "allmy-remote-update@" + uid + suffix
+        require(run("systemctl", "show", "--property=LoadState", "--value", unit,
+                    capture=True).strip() == "loaded", "Installed updater unit unavailable")
+        require(run("systemctl", "show", "--property=ActiveState", "--value", unit,
+                    capture=True).strip() == "inactive", "Stop the updater socket and service before maintenance")
+    update_root = ROOT / "agent-update"
+    if os.path.lexists(update_root):
+        root_dir(update_root)
+        require(not any(update_root.iterdir()), "Pending updater state; complete normal recovery first")
+
+
+def stable_transition(args):
+    """Explicit, forward-only first stable transition of an initialized installer."""
+    uid = str(args.uid)
+    require(1000 <= args.uid < 2**32 and args.uid != 65534, "Explicit desktop UID required")
+    bundle = Path(args.bundle)
+    entries = verify_bundle(bundle, args.manifest_sha256)
+    version = bundle_version(bundle)
+    require(version == "v0.2.1", "Only the first stable release is eligible")
+    root_dir(ROOT)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = desktop_agent_lock(uid)
+        try:
+            stable_transition_locked(bundle, entries, version, uid, args.manifest_sha256)
+        finally:
+            os.close(lock)
+    finally:
+        os.close(fd)
+
+
+def stable_transition_locked(bundle, entries, version, uid, manifest_sha):
+    require(version == "v0.2.1", "Only the first stable release is eligible")
+    require_stable_transition_idle(uid)
+    record = ROOT / "installation.json"
+    protected(record)
+    data = json.loads(record.read_text(encoding="ascii"))
+    require(data.get("uid") == uid and isinstance(data.get("files"), dict),
+            "Installer ownership mismatch")
+    replacements = {name: Path(dest) for dest, name in SHARED.items() if name in BINARIES}
+    # All unrelated installed artifacts and service policies must remain
+    # exactly as recorded. Never replace the portal or credential setup.
+    for dest, name in SHARED.items():
+        path = Path(dest)
+        root_dir(path.parent)
+        protected(path)
+        require(re.fullmatch(r"[a-f0-9]{64}", str(data["files"].get(name, ""))),
+                "Missing installed file identity")
+        if name not in replacements:
+            require(digest(path) == data["files"][name], "Unrelated installed file differs: " + dest)
+        if name in UPDATE_UNITS:
+            require(entries[name] == data["files"][name], "Updater unit change requires separate review")
+    if data.get("state") == "installed":
+        old = data.get("version")
+        require(isinstance(old, str) and old.startswith("v0.2.0-preview.")
+                and version_tuple(old)[0] == 0, "Initialized preview installation required")
+        require(set(data) == {"uid", "state", "version", "files"}, "Unexpected installation record")
+        for name, path in replacements.items():
+            require(digest(path) == data["files"][name], "Installed binary differs: " + name)
+        previous = {name: data["files"][name] for name in replacements}
+        next_files = dict(data["files"])
+        next_files.update({name: entries[name] for name in replacements})
+        data = {"uid": uid, "state": "stable-transition-pending", "version": version,
+                "files": next_files, "previous": previous, "previous_version": old,
+                "bundle_manifest": manifest_sha}
+        atomic_record(record, data)
+    else:
+        require(data.get("state") == "stable-transition-pending"
+                and set(data) == {"uid", "state", "version", "files", "previous",
+                                  "previous_version", "bundle_manifest"}
+                and data.get("version") == version and data.get("bundle_manifest") == manifest_sha
+                and isinstance(data.get("previous"), dict)
+                and set(data["previous"]) == set(replacements)
+                and isinstance(data.get("previous_version"), str)
+                and data["previous_version"].startswith("v0.2.0-preview.")
+                and version_tuple(data["previous_version"])[0] == 0,
+                "Unrecognized pending stable transition; use the same verified bundle")
+    require(all(re.fullmatch(r"[a-f0-9]{64}", str(data["previous"].get(n, "")))
+                and data["files"].get(n) == entries[n] for n in replacements),
+            "Pending stable transition release differs")
+    # Validate all destinations before replacing any more. An interrupted
+    # transition resumes forward from recorded old or exact new content.
+    completed = {name: bootstrap_target_state(path, data["previous"][name], entries[name])
+                 for name, path in replacements.items()}
+    for name in ("allmy-agent", "allmy-credential-broker", "allmy-remote"):
+        if not completed[name]:
+            copy_bootstrap_file(bundle / name, replacements[name], entries[name], 0o755)
+    for name, path in replacements.items():
+        protected(path)
+        require(digest(path) == entries[name], "Stable transition binary mismatch")
+    # Same existing broker service, vault, account and credential policy.
+    run("systemctl", "try-restart", "allmy-remote-credential@" + uid + ".service")
+    run("systemctl", "is-active", "--quiet", "allmy-remote-credential@" + uid + ".socket")
+    require_stable_transition_idle(uid)
+    atomic_record(record, {"uid": uid, "state": "installed", "version": version, "files": data["files"]})
+    print("STABLE TRANSITION PASS. Enrollment and portal retained. Updater socket remains stopped for maintenance acceptance.")
+
+
 def uninstall(args):
     root_dir(ROOT)
     fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -507,13 +617,18 @@ def main():
     b.add_argument("--uid", type=int, required=True)
     b.add_argument("--bundle", required=True)
     b.add_argument("--manifest-sha256", required=True)
+    t = sub.add_parser("stable-transition")
+    t.add_argument("--uid", type=int, required=True)
+    t.add_argument("--bundle", required=True)
+    t.add_argument("--manifest-sha256", required=True)
     u = sub.add_parser("uninstall")
     u.add_argument("--uid", type=int, required=True)
     u.add_argument("--confirm-local-wipe", action="store_true")
     sub.add_parser("rollback-portal")
     args = p.parse_args()
     require(os.geteuid() == 0, "One-time administrator authorization required")
-    {"install": install, "bootstrap-update": bootstrap, "uninstall": uninstall, "rollback-portal": rollback}[args.action](args)
+    {"install": install, "bootstrap-update": bootstrap, "stable-transition": stable_transition,
+     "uninstall": uninstall, "rollback-portal": rollback}[args.action](args)
 
 if __name__ == "__main__":
     try:

@@ -24,6 +24,7 @@
 *.local.yml
 
 /internal/core/static/app.js
+/internal/core/static/terminal.css
 /web/test-results/
 
 # Generated native icon resource and preview binaries

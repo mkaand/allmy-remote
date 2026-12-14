@@ -4,6 +4,7 @@ import json
 import pathlib
 import sys
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 from publish_preview import (MANIFEST_TYPES, manifest_identity, publish_aliases,
                              previous_sequence, IMAGE, Registry, push_staging)
 from verify_release import SOURCE, check_image, expected, require_classic_store
+from release_version import read_version
 
 REV = "a" * 40
 ID = "sha256:" + "b" * 64
@@ -45,6 +47,31 @@ class PublicationTests(unittest.TestCase):
                 expected(REV, seq)
         with self.assertRaises(RuntimeError):
             expected("master", "66")
+
+    def test_canonical_version_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "VERSION"
+            for value, expected_version in (
+                    (b"0.2.1\n", "0.2.1"), (b"0.2.10\n", "0.2.10"),
+                    (b"0.2.1\r\n", "0.2.1"), (b"0.2.10\r\n", "0.2.10")):
+                path.write_bytes(value)
+                self.assertEqual(read_version(path), expected_version)
+            for value in (b"0.2.0\n", b"v0.2.1\n", b"0.2.01\n",
+                          b"0.2.1-preview.1\n", b"0.2.1\n\n", b"0.2.1",
+                          b"0.2.18446744073709551616\n", b"0.2.1\r",
+                          b"0.2.1\r\n\r\n", b"0.2.1 \r\n", b"\xef\xbb\xbf0.2.1\n"):
+                path.write_bytes(value)
+                with self.assertRaises(RuntimeError):
+                    read_version(path)
+
+    def test_stable_server_identity(self):
+        stable = expected(REV, "209", "0.2.1")
+        self.assertEqual(stable["version"], "0.2.1")
+        self.assertEqual(stable["sequence"], 209)
+        self.assertEqual(stable["expected_schema"], 6)
+        for version in ("0.2.0", "0.2.01", "v0.2.1", "0.2.0-preview.208"):
+            with self.assertRaises(RuntimeError):
+                expected(REV, "209", version)
 
     def test_image_contract(self):
         obj = {"Id": ID, "Os": "linux", "Architecture": "amd64", "Config": {

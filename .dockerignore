@@ -12,4 +12,7 @@
 !web/tsconfig.json
 !web/src/
 !web/src/**
+!web/build/
+!web/build/**
 internal/core/static/app.js
+internal/core/static/terminal.css

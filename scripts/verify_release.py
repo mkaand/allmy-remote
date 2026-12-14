@@ -7,6 +7,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from release_version import read_version
+
 REPO = "mkaand/allmy-remote"
 SOURCE = "https://github.com/" + REPO
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -22,21 +24,49 @@ MEDIA = (
     ("GET", "/api/v1/media/viewer"),
 )
 
+TERMINAL = (
+    ("POST", "/api/v1/terminal/request"),
+    ("POST", "/api/v1/terminal/status"),
+    ("POST", "/api/v1/terminal/stop"),
+    ("POST", "/api/v1/terminal/approve"),
+    ("POST", "/api/v1/terminal/agent-stop"),
+    ("GET", "/api/v1/terminal/agent"),
+    ("GET", "/api/v1/terminal/viewer"),
+    ("POST", "/api/v1/terminal/helper/grant"),
+    ("POST", "/api/v1/terminal/helper/enroll"),
+    ("POST", "/api/v1/terminal/helper/verify"),
+    ("POST", "/api/v1/terminal/helper/revoke"),
+    ("GET", "/api/v1/terminal/helper/channel"),
+)
+
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
 
 
-def expected(revision, sequence):
+def version_order(version, sequence):
+    require(isinstance(version, str) and type(sequence) is int
+            and SEQUENCE.fullmatch(str(sequence)), "Invalid version or sequence")
+    if version == "0.2.0-preview." + str(sequence):
+        return (0, sequence)
+    stable = re.fullmatch(r"0[.]2[.]([1-9][0-9]{0,19})", version)
+    require(stable is not None and int(stable[1]) < 2**64, "Invalid version")
+    return (1, int(stable[1]))
+
+
+def expected(revision, sequence, version=None):
     require(REVISION.fullmatch(revision), "Invalid revision")
     require(SEQUENCE.fullmatch(sequence), "Invalid release sequence")
-    return {"version": "0.2.0-preview." + sequence, "revision": revision,
-            "sequence": int(sequence), "expected_schema": 5}
+    if version is None:
+        version = "0.2.0-preview." + sequence
+    category, _ = version_order(version, int(sequence))
+    return {"version": version, "revision": revision,
+            "sequence": int(sequence), "expected_schema": 6 if category == 1 else 5}
 
 
 def ci_identity():
-    return expected(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_NUMBER"])
+    return expected(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_NUMBER"], read_version())
 
 
 def check_image(obj, identity):
@@ -91,7 +121,7 @@ def check_runtime(origin, identity):
     require(headers.get("Cache-Control") == "no-store", "Runtime identity cache policy")
     request("GET", "/api/v1/session", 401)
     request("GET", "/api/v1/devices", 401)
-    for method, path in MEDIA:
+    for method, path in MEDIA + TERMINAL:
         request(method, path, 404)
     _, headers = request("GET", "/", 200)
     csp = headers.get("Content-Security-Policy", "")

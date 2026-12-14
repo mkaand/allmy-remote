@@ -19,7 +19,7 @@ def release(seq):
             "config_digest": "sha256:" + format(seq + 100, "064x"),
             "local_image_id": "sha256:" + format(seq + 100, "064x"),
             "image_store": "classic",
-            "revision": format(seq, "040x"), "version": "0.2.0-preview." + str(seq), "sequence": seq}
+            "revision": format(seq, "040x"), "version": "0.2." + str(seq), "sequence": seq}
 
 
 class FakeRuntime:
@@ -247,6 +247,58 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsupported"):
             u.manifest(body, headers)
 
+    def test_stable_version_replay_and_schema_boundary(self):
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.store.current()["current"], self.new)
+        for candidate in (dict(release(70), version="0.2.0-preview.70"),
+                          dict(release(71), version=self.new["version"])):
+            self.runtime.next = candidate
+            with self.assertRaisesRegex(RuntimeError, "Release schema differs|Non-increasing public version"):
+                u.update(self.store, self.runtime)
+            self.assertFalse(self.store.journal.exists())
+            self.assertEqual(self.store.current()["current"], self.new)
+        next_stable = release(72)
+        self.runtime.next = next_stable
+        self.assertEqual(u.update(self.store, self.runtime), "UPDATED")
+        self.assertEqual(self.store.current()["current"], next_stable)
+        self.runtime.next = dict(release(73), version="0.2.1")
+        with self.assertRaisesRegex(RuntimeError, "Non-increasing public version"):
+            u.update(self.store, self.runtime)
+
+    def test_legacy_state_and_cross_schema_journal_require_offline_migration(self):
+        legacy = dict(self.old, version="0.2.0-preview.67")
+        legacy_state = {"current": legacy, "previous": None}
+        u.atomic_json(self.store.state, legacy_state)
+        self.store.select(legacy)
+        with self.assertRaisesRegex(RuntimeError, "explicit offline migration"):
+            u.update(self.store, self.runtime)
+        self.assertEqual(self.runtime.events, [])
+        self.assertFalse(self.store.journal.exists())
+        u.atomic_json(self.store.journal, {"previous_state": legacy_state, "candidate": self.new})
+        with self.assertRaisesRegex(RuntimeError, "explicit offline migration"):
+            u.update(self.store, self.runtime)
+        self.assertEqual(self.runtime.events, [])
+        self.assertTrue(self.store.journal.exists())
+
+    def test_old_schema_cleanup_retained(self):
+        legacy = dict(release(66), version="0.2.0-preview.66")
+        runtime = u.Runtime(self.store, {"compose_fingerprint": "a" * 64,
+                                         "volume_mountpoint": "/unused"})
+        u.atomic_json(self.store.cleanup, [legacy])
+        with patch.object(runtime, "run") as run:
+            u.drain_cleanup(self.store, runtime, self.old)
+            run.assert_not_called()
+        self.assertEqual(self.store.pending_cleanup(), [legacy])
+
+    def test_stable_release_identity_validation(self):
+        for value in ("0.2.1", "0.2.10", "0.2.18446744073709551615"):
+            stable = dict(self.new, version=value)
+            self.assertEqual(u.validate_release(stable), stable)
+        for value in ("0.2.0", "v0.2.1", "0.2.01", "0.2.1-rc.1",
+                      "0.2.18446744073709551616", "0.2.0-preview.68"):
+            with self.assertRaisesRegex(RuntimeError, "Invalid version"):
+                u.validate_release(dict(self.new, version=value))
+
     def test_invalid_release(self):
         for field, value in (("sequence", True), ("digest", "preview"), ("revision", "master"), ("version", "development")):
             with self.assertRaises(RuntimeError):
@@ -292,7 +344,7 @@ class DockerIdentityTests(unittest.TestCase):
                                      "org.opencontainers.image.version": version,
                                      "org.opencontainers.image.revision": revision,
                                      "io.allmy.remote.release.sequence": str(seq),
-                                     "io.allmy.remote.schema": str(u.EXPECTED_SCHEMA)}}}
+                                     "io.allmy.remote.schema": "5"}}}
         container = {"Image": local}
         if kind == "containerd":
             obj["Descriptor"] = {"digest": digest, "mediaType": u.MEDIA_TYPES[0]}
@@ -355,6 +407,8 @@ class DockerIdentityTests(unittest.TestCase):
                 store = u.Store(Path(tmp))
                 old, _, _ = self.fixture(67, "containerd")
                 new, _, _ = self.fixture(71, "containerd")
+                # Synthetic stable identities use the same modeled storage backend.
+                old["version"], new["version"] = "0.2.1", "0.2.2"
                 state = {"current": old, "previous": None}
                 u.atomic_json(store.state, state)
                 store.select(old)
@@ -368,6 +422,7 @@ class DockerIdentityTests(unittest.TestCase):
     def test_store_change_and_config_drift_block_update(self):
         old, _, _ = self.fixture(67, "containerd")
         new, _, _ = self.fixture(71, "classic")
+        old["version"], new["version"] = "0.2.1", "0.2.2"
         with tempfile.TemporaryDirectory() as tmp:
             store = u.Store(Path(tmp))
             u.atomic_json(store.state, {"current": old, "previous": None})
@@ -392,7 +447,12 @@ class DockerIdentityTests(unittest.TestCase):
 
 
 class RetentionDockerTests(unittest.TestCase):
-    """Exercise the actual deletion guard with modeled daemon responses."""
+    """Historical schema-5 modeled daemon regression tests, not a runtime option."""
+
+    def setUp(self):
+        historical = patch.object(u, "EXPECTED_SCHEMA", 5)
+        historical.start()
+        self.addCleanup(historical.stop)
 
     def exercise(self, kind="classic", change=None, digest_tag=False, host_fixture=False):
         fixture = DockerIdentityTests()
@@ -577,6 +637,34 @@ class ComposeRegressionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.contract(cfg)
 
+    def test_standard_terminal_opt_in_is_pinned_and_helper_flag_forbidden(self):
+        cfg = copy.deepcopy(self.cfg)
+        env = cfg["services"]["server"]["environment"]
+        env.update(ALLMY_TERMINAL_ENABLED="true", ALLMY_TRUSTED_PROXY_IP="172.19.0.1",
+                   ALLMY_ORIGIN="https://remote.example.invalid")
+        enabled = self.contract(cfg)
+        env["ALLMY_TERMINAL_ENABLED"] = "false"
+        self.assertNotEqual(self.contract(cfg), enabled)
+        env["ALLMY_TERMINAL_ENABLED"] = "true"
+        for invalid in ("", "8.8.8.8", "192.0.2.1", "172.19.0.0/16"):
+            with self.subTest(proxy=invalid), self.assertRaises(RuntimeError):
+                env["ALLMY_TRUSTED_PROXY_IP"] = invalid
+                self.contract(cfg)
+        env["ALLMY_TRUSTED_PROXY_IP"] = "172.19.0.1"
+        for invalid in ("http://remote.example.invalid", "https://localhost",
+                        "https://127.0.0.1", "https://remote.example.invalid/path"):
+            with self.subTest(origin=invalid), self.assertRaises(RuntimeError):
+                env["ALLMY_ORIGIN"] = invalid
+                self.contract(cfg)
+        env["ALLMY_ORIGIN"] = "https://remote.example.invalid"
+        env["ALLMY_TERMINAL_ENABLED"] = "yes"
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+        env["ALLMY_TERMINAL_ENABLED"] = "true"
+        env["ALLMY_ELEVATED_TERMINAL_ENABLED"] = "true"
+        with self.assertRaises(RuntimeError):
+            self.contract(cfg)
+
     def test_real_fixture_rejects_unsafe_changes(self):
         mutations = (
             ("network name", lambda c: c["networks"]["default"].update(name="wrong")),
@@ -619,41 +707,50 @@ class ComposeRegressionTests(unittest.TestCase):
 
 
 
-class MediaHTTPContractTests(unittest.TestCase):
-    def test_disabled_and_enabled_media_probe_contract(self):
+class InteractiveHTTPContractTests(unittest.TestCase):
+    def test_independent_media_and_standard_terminal_probe_contract(self):
         from types import SimpleNamespace
         runtime = SimpleNamespace(port=u.PORT)
         current = release(96)
         csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        for enabled in (False, True):
-            expected = 403 if enabled else 404
-            calls = []
-            def fake_request(url, *, method="GET"):
-                path = u.urllib.parse.urlsplit(url).path
-                calls.append((method, path))
-                if path == "/health":
-                    return 200, {}, b'{"status":"ok"}'
-                if path == "/ready":
-                    return 200, {}, b'{"status":"ready"}'
-                if path == "/api/v1/version":
-                    return 200, {"Cache-Control": "no-store"}, json.dumps(u.identity(current)).encode()
-                if path in ("/api/v1/session", "/api/v1/devices"):
-                    return 401, {}, b""
-                if (method, path) in u.MEDIA:
-                    return expected, {}, b""
-                if path == "/":
-                    return 200, {"Content-Security-Policy": csp}, b""
-                raise AssertionError(path)
-            env = {"ALLMY_MEDIA_ENABLED": "true"} if enabled else {}
-            with patch.object(u, "request", fake_request):
-                u.Runtime.http(runtime, current, env)
-                self.assertTrue(all(route in calls for route in u.MEDIA))
-                expected = 404 if enabled else 403
-                with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
-                    u.Runtime.http(runtime, current, env)
+        for media in (False, True):
+            for terminal in (False, True):
+                with self.subTest(media=media, terminal=terminal):
+                    codes = {route: 403 if media else 404 for route in u.MEDIA}
+                    codes.update({route: 403 if terminal else 404 for route in u.TERMINAL})
+                    codes.update({route: 404 for route in u.HELPER_TERMINAL})
+                    calls = []
+                    def fake_request(url, *, method="GET"):
+                        path = u.urllib.parse.urlsplit(url).path
+                        route = (method, path)
+                        calls.append(route)
+                        if path == "/health":
+                            return 200, {}, b'{"status":"ok"}'
+                        if path == "/ready":
+                            return 200, {}, b'{"status":"ready"}'
+                        if path == "/api/v1/version":
+                            return 200, {"Cache-Control": "no-store"}, json.dumps(u.identity(current)).encode()
+                        if path in ("/api/v1/session", "/api/v1/devices"):
+                            return 401, {}, b""
+                        if route in codes:
+                            return codes[route], {}, b""
+                        if path == "/":
+                            return 200, {"Content-Security-Policy": csp}, b""
+                        raise AssertionError(path)
+                    env = {"ALLMY_MEDIA_ENABLED": str(media).lower(),
+                           "ALLMY_TERMINAL_ENABLED": str(terminal).lower()}
+                    with patch.object(u, "request", fake_request):
+                        u.Runtime.http(runtime, current, env)
+                        self.assertTrue(all(route in calls for route in codes))
+                        for route in (u.MEDIA[0], u.TERMINAL[0], *u.HELPER_TERMINAL):
+                            original = codes[route]
+                            codes[route] = 404 if original == 403 else 403
+                            with self.assertRaisesRegex(RuntimeError, "HTTP contract failed"):
+                                u.Runtime.http(runtime, current, env)
+                            codes[route] = original
 
 
-class SchemaFiveDatabaseTests(unittest.TestCase):
+class SchemaSixDatabaseTests(unittest.TestCase):
     def test_live_schema_gate(self):
         # Simulate the fixed service ownership in an isolated SQLite fixture;
         # actual uid/gid and read-only systemd mount remain host acceptance.
@@ -664,7 +761,7 @@ class SchemaFiveDatabaseTests(unittest.TestCase):
             with sqlite3.connect(path) as conn:
                 conn.execute("CREATE TABLE operators (id INTEGER PRIMARY KEY)")
                 conn.execute("INSERT INTO operators VALUES (1)")
-                conn.execute("PRAGMA user_version=4")
+                conn.execute("PRAGMA user_version=5")
             os.chmod(root, 0o700)
             os.chmod(path, 0o600)
             original_lstat = Path.lstat
@@ -677,7 +774,13 @@ class SchemaFiveDatabaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Unsupported live SQLite schema"):
                     u.database(path, thorough=True, stopped=True)
             with sqlite3.connect(path) as conn:
-                conn.execute("PRAGMA user_version=5")
+                conn.execute("PRAGMA user_version=6")
+            with patch.object(Path, "lstat", owned_lstat):
+                with self.assertRaises(sqlite3.Error):
+                    u.database(path, thorough=True, stopped=True)
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE devices (id TEXT PRIMARY KEY)")
+                conn.execute("CREATE TABLE terminal_helper_credentials (device_id TEXT PRIMARY KEY REFERENCES devices(id), credential_hash BLOB)")
             with patch.object(Path, "lstat", owned_lstat):
                 u.database(path, thorough=True, stopped=True)
 

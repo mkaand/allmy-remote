@@ -88,11 +88,22 @@ func serverSequence(ctx context.Context, origin string, transport http.RoundTrip
 		Schema   int    `json:"expected_schema"`
 	}
 	if err := json.Unmarshal(raw, &identity); err != nil || identity.Sequence == 0 || identity.Schema <= 0 ||
-		identity.Version != fmt.Sprintf("0.2.0-preview.%d", identity.Sequence) ||
+		!validServerVersion(identity.Version, identity.Sequence) ||
 		!revisionPattern.MatchString(identity.Revision) {
 		return 0, errors.New("unverified server compatibility")
 	}
 	return identity.Sequence, nil
+}
+
+func validServerVersion(version string, sequence uint64) bool {
+	if sequence == 0 {
+		return false
+	}
+	if version == fmt.Sprintf("0.2.0-preview.%d", sequence) {
+		return true
+	}
+	parsed, err := ParseVersion(version)
+	return err == nil && parsed.Patch != 0 && !strings.HasPrefix(version, "v")
 }
 
 type Prepared struct {

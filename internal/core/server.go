@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-//go:embed static/index.html static/style.css static/app.js static/allmy-theme-init.js static/allmy-theme-controls.css static/logo.png static/logo-dark.png static/apple-touch-icon.png
+//go:embed static/index.html static/style.css static/terminal.css static/app.js static/allmy-theme-init.js static/allmy-theme-controls.css static/logo.png static/logo-dark.png static/apple-touch-icon.png
 var assets embed.FS
 
 // Handler serves the embedded dashboard, status endpoints and optional authentication API.
@@ -29,6 +29,7 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 	})
 	for route, filename := range map[string]string{
 		"/style.css":                "style.css",
+		"/terminal.css":             "terminal.css",
 		"/app.js":                   "app.js",
 		"/allmy-theme-init.js":      "allmy-theme-init.js",
 		"/allmy-theme-controls.css": "allmy-theme-controls.css",
@@ -58,12 +59,18 @@ func Handler(ready func() bool, auth *Auth) http.Handler {
 		if auth.devices.media != nil {
 			auth.devices.media.register(mux)
 		}
+		if auth.devices.terminal != nil {
+			auth.devices.terminal.register(mux)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		if auth != nil && auth.devices.terminal != nil && auth.devices.terminal.localRequest(r) {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' wss://"+r.Host+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		}
 		if auth != nil && auth.devices.media != nil && auth.devices.media.localRequest(r) {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://"+r.Host+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		}
@@ -89,6 +96,9 @@ func Run(ctx context.Context, cfg Config) error {
 	defer auth.devices.Close()
 	if cfg.MediaEnabled && !enableProxiedMedia(auth) {
 		return errors.New("media configuration rejected")
+	}
+	if cfg.TerminalEnabled && !enableProxiedTerminal(auth) {
+		return errors.New("terminal configuration rejected")
 	}
 	if err := auth.close(ctx); err != nil {
 		return fmt.Errorf("expire old sessions: %w", err)

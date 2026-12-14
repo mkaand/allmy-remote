@@ -14,6 +14,7 @@ func TestExplicitSchema4Migration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		"DROP TABLE terminal_helper_credentials",
 		"DROP TABLE devices",
 		"CREATE TABLE devices (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, credential_hash BLOB UNIQUE NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER, revoked_at INTEGER, platform TEXT NOT NULL DEFAULT 'mock' CHECK (platform IN ('mock','windows')), icon TEXT NOT NULL DEFAULT 'auto' CHECK (icon IN ('auto','desktop','laptop','macbook','mac','linux','windows','mini-pc','server','raspberry-pi','phone','tablet')))",
 		"INSERT INTO devices VALUES('win','Windows',zeroblob(32),1,2,NULL,'windows','mini-pc')",

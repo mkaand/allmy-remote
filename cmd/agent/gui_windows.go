@@ -43,6 +43,11 @@ const (
 
 const idStopView = 113
 const idAutoUpdate = 114
+const idRemoteTerminal = 115
+const idStopTerminal = 116
+const idWithdrawHelper = 117
+const wmTerminal = 0x8005
+const wmTerminalDone = 0x8006
 
 type windowClass struct {
 	Size, Style                        uint32
@@ -113,6 +118,16 @@ type nativeUI struct {
 	updateCheckCancel  context.CancelFunc
 	updateCheckDone    chan windowsUpdateResult
 	updateImmediate    bool
+
+	elevatedStatus    uintptr
+	elevatedStop      uintptr
+	terminalButton    uintptr
+	terminalEnabled   bool
+	terminalReconnect bool
+	terminalOffer     *windowsTerminalOffer // protected by mu
+	terminalActive    *windowsTerminalOffer // UI thread only
+
+	helper helperUIBridge
 }
 
 var currentUI *nativeUI
@@ -191,14 +206,17 @@ func (u *nativeUI) build() error {
 	u.startup = u.control("BUTTON", "Start with Windows", button, 22, 397, 452, 48, idStartup)
 	p.trayToggle = u.control("BUTTON", "Minimize to tray", button, 22, 450, 452, 48, idTray)
 	u.autoUpdateButton = u.control("BUTTON", "Auto Update", button, 22, 503, 452, 48, idAutoUpdate)
-	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 565, 132, 28, 0)
-	p.light = u.control("BUTTON", "Light", button, 156, 560, 100, 36, idLight)
-	p.auto = u.control("BUTTON", "Auto", button, 262, 560, 100, 36, idAuto)
-	p.dark = u.control("BUTTON", "Dark", button, 368, 560, 106, 36, idDark)
-	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 610, 220, 36, idUnpair)
-	u.exit = u.control("BUTTON", "Exit", button, 254, 610, 220, 36, idExit)
-	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 658, 452, 24, 0)
-	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
+	u.terminalButton = u.control("BUTTON", "Remote Terminal", button, 22, 556, 452, 48, idRemoteTerminal)
+	u.elevatedStatus = u.control("STATIC", "Elevated Terminal: Unavailable", 0, 22, 615, 290, 38, 0)
+	u.elevatedStop = u.control("BUTTON", "Stop helper", button, 320, 612, 154, 36, idWithdrawHelper)
+	p.themeLabel = u.control("STATIC", "Appearance", 0, 22, 664, 132, 28, 0)
+	p.light = u.control("BUTTON", "Light", button, 156, 659, 100, 36, idLight)
+	p.auto = u.control("BUTTON", "Auto", button, 262, 659, 100, 36, idAuto)
+	p.dark = u.control("BUTTON", "Dark", button, 368, 659, 106, 36, idDark)
+	u.unpair = u.control("BUTTON", "Unpair device", button, 22, 709, 220, 36, idUnpair)
+	u.exit = u.control("BUTTON", "Exit", button, 254, 709, 220, 36, idExit)
+	p.footer = u.control("STATIC", versionLabel()+" | Development preview", 1, 22, 757, 452, 24, 0)
+	for _, h := range []uintptr{u.server, u.grant, u.pair, u.connect, u.stop, u.status, u.startup, u.unpair, u.exit, p.title, p.subtitle, p.device, p.serverLabel, p.origin, p.grantLabel, p.preferences, p.trayToggle, u.autoUpdateButton, u.terminalButton, u.elevatedStatus, u.elevatedStop, p.themeLabel, p.light, p.auto, p.dark, p.footer} {
 		if h == 0 {
 			return errors.New("cannot create agent controls")
 		}
@@ -242,6 +260,14 @@ func (u *nativeUI) notify(action uintptr, text string) bool {
 		icon = u.remoteIcon
 		text = "Remote view active - right-click to stop"
 	}
+	if u.terminalActive != nil {
+		icon = u.remoteIcon
+		text = "Remote terminal active - right-click to stop"
+	}
+	if u.helper.indicator {
+		icon = u.remoteIcon
+		text = "Elevated terminal active - right-click to stop"
+	}
 	d := trayData{Window: u.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: icon}
 	d.Size = uint32(unsafe.Sizeof(d))
 	v, _ := windows.UTF16FromString("AllMy Remote " + versionLabel() + " - " + text)
@@ -258,7 +284,13 @@ func (u *nativeUI) report(text string) {
 	setText(u.status, text)
 	u.repaint()
 	if u.tray {
-		u.notify(1, text)
+		if !u.notify(1, text) && (u.terminalActive != nil || u.helper.indicator) {
+			// If the local Stop affordance disappears, cancel immediately
+			// and show the window. Keep the lifecycle busy until cleanup.
+			u.tray = false
+			u.stopTerminal()
+			show(u.hwnd, true)
+		}
 	}
 }
 
@@ -279,10 +311,13 @@ func (u *nativeUI) refresh() {
 	enable(u.pair, !u.busy && !u.hasState)
 	enable(u.connect, !u.busy && paired)
 	enable(u.stop, u.busy && u.cancel != nil && !u.exiting)
-	enable(u.unpair, !u.busy && u.hasState && u.preview == nil)
+	enable(u.unpair, !u.busy && u.hasState && u.preview == nil && !u.helper.busy() && !u.helper.attached())
 	enable(u.startup, u.startReadable && !u.exiting && (paired || u.startEnabled))
 	enable(p.trayToggle, u.tray)
 	enable(u.autoUpdateButton, !u.exiting)
+	enable(u.terminalButton, paired && !u.exiting && !u.terminalReconnect && (u.terminalEnabled || u.preview == nil))
+	setText(u.elevatedStatus, "Elevated Terminal: "+u.helper.lifecycleLabel())
+	enable(u.elevatedStop, !u.exiting && u.helper.canWithdraw())
 	u.repaint()
 }
 
@@ -303,6 +338,7 @@ func (u *nativeUI) reload() {
 		setText(u.server, "")
 		u.report("Not paired. Generate a grant in the dashboard.")
 	}
+	u.terminalEnabled = loadWindowsTerminal(u.state)
 	u.startEnabled, err = startupEnabled()
 	u.startReadable = err == nil
 	u.refresh()
@@ -337,10 +373,14 @@ func (u *nativeUI) start() {
 		return
 	}
 	s := u.state
+	var handleTerminal agent.TerminalHandler
+	if u.terminalEnabled {
+		handleTerminal = u.handleTerminalOffer
+	}
 	u.begin(func(ctx context.Context) error {
-		return agent.RunWithMedia(ctx, s, http.DefaultClient, func(message string) {
+		return agent.RunWithInteractive(ctx, s, http.DefaultClient, func(message string) {
 			u.publish(uiEvent{message: message})
-		}, windowsCollector(), u.handleRemoteOffer)
+		}, windowsCollector(), u.handleRemoteOffer, handleTerminal)
 	}, "Connecting...")
 }
 
@@ -369,6 +409,7 @@ func (u *nativeUI) pairDevice() {
 
 func (u *nativeUI) stopWork() {
 	u.stopPreview()
+	u.stopTerminal()
 	if u.cancel != nil {
 		u.cancel()
 		u.cancel = nil
@@ -379,8 +420,14 @@ func (u *nativeUI) stopWork() {
 
 func (u *nativeUI) quit() {
 	u.exiting = true
+	u.terminalReconnect = false
 	u.stopWindowsUpdatePolling()
 	u.stopPreview()
+	u.helper.stop()
+	if u.helper.attached() {
+		u.stopWork()
+		return
+	}
 	if u.preview != nil {
 		return
 	}
@@ -404,15 +451,29 @@ func (u *nativeUI) command(id int) {
 	case idConnect:
 		u.start()
 	case idStop:
+		u.terminalReconnect = false
 		u.stopWork()
+	case idStopTerminal:
+		u.stopTerminal()
+	case idRemoteTerminal:
+		u.changeTerminalPreference()
+	case idWithdrawHelper:
+		if u.helper.canWithdraw() {
+			u.helper.stop()
+			u.refresh()
+		}
 	case idExit:
 		u.quit()
 	case idUnpair:
-		if u.busy || u.preview != nil || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
+		if u.busy || u.preview != nil || u.helper.busy() || u.helper.attached() || !u.hasState || !alert(u.hwnd, "Remove local enrollment and disable Auto-Start? Revoke the device in the dashboard too.", true) {
 			return
 		}
 		if err := setStartup(false); err != nil {
 			u.report(err.Error())
+			return
+		}
+		if err := saveWindowsTerminal(u.state, false); err != nil {
+			u.report("Cannot clear terminal permission.")
 			return
 		}
 		if err := os.Remove(u.path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -482,6 +543,7 @@ func (u *nativeUI) menu() {
 	appendItem(idConnect, "Connect", u.busy || !u.state.Valid())
 	appendItem(idStop, "Disconnect", !u.busy || u.cancel == nil)
 	appendItem(idStopView, "Stop remote view", !u.remoteViewing())
+	appendItem(idStopTerminal, "Stop remote terminal", u.terminalActive == nil && !u.helper.busy())
 	appendItem(idExit, "Exit", false)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
@@ -549,6 +611,15 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.windowsUpdateTick()
 				return 0
 			}
+		case wmHelperIPC:
+			u.dispatchElevatedIPC()
+			return 0
+		case wmTerminal:
+			u.dispatchTerminalOffer()
+			return 0
+		case wmTerminalDone:
+			u.finishTerminalOffer()
+			return 0
 		case wmRemote:
 			u.dispatchRemoteOffer()
 			return 0
@@ -558,18 +629,24 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			u.event = uiEvent{}
 			u.mu.Unlock()
 			if e.done {
+				u.helper.stop()
 				u.stopPreview()
+				u.finishTerminalOffer()
 				u.busy, u.cancel = false, nil
 				if u.exiting {
 					u.quit()
 					return 0
 				}
 				wasPaired := u.state.Valid()
+				reconnect := u.terminalReconnect
+				u.terminalReconnect = false
 				u.reload()
-				if wasPaired || !u.state.Valid() || e.message != "Disconnected." {
+				if reconnect && u.state.Valid() {
+					u.start()
+				} else if wasPaired || !u.state.Valid() || e.message != "Disconnected." {
 					u.report(e.message)
 				}
-			} else if e.message != "" && u.cancel != nil {
+			} else if e.message != "" && u.cancel != nil && u.terminalActive == nil && !u.helper.busy() {
 				u.report(e.message)
 			}
 			return 0
@@ -578,7 +655,9 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.stopPreview()
 			}
 		case wmDestroy:
+			u.helper.forceClose()
 			u.stopPreview()
+			u.stopTerminal()
 			if u.tray {
 				u.notify(2, "")
 			}
@@ -589,6 +668,7 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				u.tray = u.notify(0, "Open agent")
 				if !u.tray {
 					u.stopPreview()
+					u.stopTerminal()
 					show(hwnd, true)
 				}
 				u.refresh()
@@ -651,6 +731,7 @@ func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	u := &nativeUI{path: path, instance: instance, icon: icon, font: font, dpi: int(dpi), remoteIcon: remoteIcon}
 	currentUI = u
 	defer func() {
+		u.helper.forceClose()
 		if u.preview != nil {
 			u.preview.cancel()
 			<-u.preview.done
@@ -671,7 +752,7 @@ func runGUIWithRestart(auto bool, restart *windowsRestartMode) error {
 	taskbar, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(wide("TaskbarCreated"))))
 	u.taskbar = uint32(taskbar)
 	// Fixed client layout; system DPI scaling keeps the controls readable.
-	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 719*dpi/96, 0, 0, instance, 0)
+	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("AllMy Remote"))), 0x00ca0000, 0x80000000, 0x80000000, 520*dpi/96, 818*dpi/96, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return errors.New("cannot create agent window")
 	}

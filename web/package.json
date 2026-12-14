@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/main.tsx --bundle --minify --target=es2022 --outfile=../internal/core/static/app.js --legal-comments=eof",
-    "test": "node --test test/dashboard.test.mjs"
+    "build": "node build/dashboard.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

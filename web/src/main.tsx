@@ -5,6 +5,9 @@ import { AllMyThemeControls } from "./AllMyThemeControls";
 import { useThemeAdapter } from "./theme";
 import { DeviceIcon, iconOptions } from "./DeviceIcon";
 import { RemoteViewer } from "./RemoteViewer";
+import { RemoteTerminal } from "./RemoteTerminal";
+import {terminalShell} from "./TerminalPresentation";
+import type {TerminalMode} from "./TerminalCrypto";
 
 type SessionState = "checking" | "signed-out" | "signed-in" | "unavailable";
 
@@ -83,7 +86,18 @@ function Metric({label, value, kind}: {label: string; value?: number; kind: "cpu
   </div>;
 }
 
-function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, viewing, viewBusy, onView, onEnd }: {device: Device; onRevoke: (id: string) => void; onDelete: (id: string) => void; onEdit: (id: string, name: string, icon: string) => Promise<boolean>; busy: boolean; revealEpoch: number; viewing: boolean; viewBusy: boolean; onView: (id: string) => void; onEnd: () => void}) {
+function terminalAllowed(device: Device, mode: TerminalMode): boolean {
+  return device.status === "online" && (device.platform === "windows" || device.platform === "linux") &&
+    device.terminal_available === true && (mode === "standard" || device.elevated_terminal_available === true);
+}
+
+function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, viewing, viewBusy, onView, onEnd, onTerminal }: {device: Device; onRevoke: (id: string) => void; onDelete: (id: string) => void; onEdit: (id: string, name: string, icon: string) => Promise<boolean>; busy: boolean; revealEpoch: number; viewing: boolean; viewBusy: boolean; onView: (id: string) => void; onEnd: () => void; onTerminal: (id: string, mode: TerminalMode) => void}) {
+  const [terminalMenu, setTerminalMenu] = useState(false);
+  const standardAllowed = terminalAllowed(device, "standard");
+  const elevatedAllowed = terminalAllowed(device, "elevated");
+  useEffect(() => {
+    if (busy || viewBusy || !standardAllowed) setTerminalMenu(false);
+  }, [busy, viewBusy, standardAllowed]);
   const [confirm, setConfirm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -122,8 +136,13 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
         <div className="device-ips" key={revealEpoch}><IPField id={device.id} kind="internal" available={device.status === "online" && !!device.internal_ip_available}/><IPField id={device.id} kind="external" available={device.status === "online" && !!device.external_ip_available}/></div>
         <div className="actions">
           <button disabled={busy || viewBusy || device.status !== "online" || !device.media_available} title="Authorized view-only session" onClick={() => onView(device.id)}>Desktop</button><button disabled title="Planned">Files</button>
-          <button disabled title="Planned">Terminal</button>
+          <button disabled={busy || viewBusy || !standardAllowed} title={standardAllowed ? "Choose terminal mode" : "Enable Remote Terminal in the local agent"} aria-expanded={terminalMenu && standardAllowed && !viewBusy && !busy} onClick={() => setTerminalMenu(open => !open)}>Terminal</button>
         </div>
+        {terminalMenu && standardAllowed && !busy && !viewBusy && device.platform !== "mock" && <div className="terminal-mode-picker" role="group" aria-label="Terminal mode">
+          <button type="button" onClick={() => {setTerminalMenu(false); onTerminal(device.id, "standard");}}>{terminalShell(device.platform)}</button>
+          <button type="button" className="danger" disabled={!elevatedAllowed} onClick={() => {setTerminalMenu(false); onTerminal(device.id, "elevated");}}>{terminalShell(device.platform, "elevated")}</button>
+          <p className="small">{elevatedAllowed ? "Elevated mode uses administrator or root privileges." : "Elevated Terminal unavailable. Local authorization and a verified helper connection are required."}</p>
+        </div>}
         </>}
         {device.status !== "revoked" && (editing ?
           <form className="device-editor" onSubmit={save}>
@@ -156,9 +175,20 @@ function DeviceCard({ device, onRevoke, onDelete, onEdit, busy, revealEpoch, vie
 
 function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => void; initialDevices: Device[] | null}) {
   const [devices, setDevices] = useState<Device[] | null>(initialDevices);
-  const [viewing, setViewing] = useState<string | null>(null);
-  const endView = useCallback(() => setViewing(null), []);
-  const viewDevice = useCallback((id: string) => setViewing(current => current ?? id), []);
+  const [interactive, setInteractive] = useState<{id: string; kind: "desktop"} | {id: string; kind: "terminal"; mode: TerminalMode} | null>(null);
+  const [terminalNotice, setTerminalNotice] = useState("");
+  const viewing = interactive?.kind === "desktop" ? interactive.id : null;
+  const endView = useCallback(() => setInteractive(current => current?.kind === "desktop" ? null : current), []);
+  const viewDevice = useCallback((id: string) => setInteractive(current => current ?? {id, kind: "desktop"}), []);
+  const openTerminal = useCallback((id: string, mode: TerminalMode) => {
+    setTerminalNotice("");
+    setInteractive(current => current ?? {id, kind: "terminal", mode});
+  }, []);
+  const endTerminal = useCallback((reason: string) => {
+    setTerminalNotice(reason);
+    setInteractive(current => current?.kind === "terminal" ? null : current);
+  }, []);
+  const endInteractive = useCallback(() => setInteractive(null), []);
   const [revealEpoch, setRevealEpoch] = useState(0);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
@@ -188,7 +218,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       const result = await api.devices(controller.signal);
       if (alive.current && !controller.signal.aborted) {
         setDevices(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result);
-        setViewing(current => current && result.some(d => d.id === current && d.status === "online" && d.media_available) ? current : null);
+        setInteractive(current => current && result.some(d => d.id === current.id && d.status === "online" && (current.kind === "desktop" ? d.media_available : terminalAllowed(d, current.mode))) ? current : null);
         setError("");
       }
     } catch (err) {
@@ -206,7 +236,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
     }, 10000);
     const visible = () => {
       if (document.visibilityState === "visible" && !abort.current) void refresh();
-      else if (document.visibilityState !== "visible") endView();
+      else if (document.visibilityState !== "visible") endInteractive();
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
@@ -215,7 +245,7 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       document.removeEventListener("visibilitychange", visible);
       abort.current?.abort();
     };
-  }, [refresh, initialDevices, endView]);
+  }, [refresh, initialDevices, endInteractive]);
 
   useEffect(() => {
     if (!grant) return;
@@ -286,13 +316,15 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
     } catch { setCopyStatus("Select the code and copy it manually."); }
   }
 
+  const terminalMode = interactive?.kind === "terminal" ? interactive.mode : "standard";
+  const terminalDevice = interactive?.kind === "terminal" ? devices?.find(d => d.id === interactive.id && terminalAllowed(d, terminalMode)) : undefined;
   const enrolled = devices?.filter(d => d.status !== "revoked");
   const online = enrolled?.filter(d => d.status === "online").length;
   return <>
     <section className="summary" aria-label="Overview">
       <article className="panel summary-devices" aria-label="Enrolled devices"><h2>Devices</h2><p className="value">{enrolled?.length ?? "—"}</p></article>
       <article className="panel summary-online" aria-label="Online devices"><h2>Online</h2><p className="value">{online ?? "—"}</p></article>
-      <article className="panel summary-sessions" aria-label="Requested or active view sessions"><h2>Sessions</h2><p className="value">{viewing ? "1" : "0"}</p></article>
+      <article className="panel summary-sessions" aria-label="Requested or active view sessions"><h2>Sessions</h2><p className="value">{interactive ? "1" : "0"}</p></article>
     </section>
     <section className="panel enrollment" aria-labelledby="enroll-title">
       <div className="enrollment-heading">
@@ -322,9 +354,11 @@ function Dashboard({ onUnauthorized, initialDevices }: {onUnauthorized: () => vo
       <div className="section-head devices-heading"><h2 id="devices-title">Devices</h2>
         <button className="primary" title="Auto-refreshes every 10 seconds while visible" onClick={() => { setRevealEpoch(n => n + 1); void refresh(); }}>Refresh</button></div>
       {error && <p className="error panel" role="alert">{error}{devices !== null ? " Displayed data may be stale." : ""}</p>}
+      {terminalNotice && <p className="panel small" role="status">{terminalNotice}</p>}
+      {terminalDevice && terminalDevice.platform !== "mock" && <RemoteTerminal key={terminalDevice.id + ":" + terminalMode} device={terminalDevice.id} name={terminalDevice.name} platform={terminalDevice.platform} mode={terminalMode} onEnd={endTerminal} />}
       {devices === null ? <p role="status">Loading devices…</p> : devices.length === 0 ?
         <div className="panel empty"><h3>No devices enrolled</h3><p>Generate a grant to connect an authorized agent.</p></div> :
-        <div className="device-grid">{devices.map(d => <DeviceCard key={d.id} device={d} onRevoke={revoke} onDelete={deleteDevice} onEdit={editDevice} busy={busy} revealEpoch={revealEpoch} viewing={viewing === d.id} viewBusy={viewing !== null} onView={viewDevice} onEnd={endView} />)}</div>}
+        <div className="device-grid">{devices.map(d => <DeviceCard key={d.id} device={d} onRevoke={revoke} onDelete={deleteDevice} onEdit={editDevice} busy={busy} revealEpoch={revealEpoch} viewing={viewing === d.id} viewBusy={interactive !== null} onView={viewDevice} onEnd={endView} onTerminal={openTerminal} />)}</div>}
     </section>
     <section className="panel clipboard"><h2>Universal clipboard</h2><p>Planned · Not enabled. No clipboard data is collected.</p></section>
   </>;
@@ -358,7 +392,7 @@ function App() {
     const controller = new AbortController();
     void api.version(controller.signal).then(({version}) => {
       if (controller.signal.aborted) return;
-      setServerVersion(/^\d+\.\d+\.\d+-preview\.[1-9]\d*$/.test(version)
+      setServerVersion(/^(?:0\.2\.[1-9]\d*|\d+\.\d+\.\d+-preview\.[1-9]\d*)$/.test(version)
         ? "v" + version : version === "development" ? "Development build" : "Version unavailable");
     }).catch(() => {
       if (!controller.signal.aborted) setServerVersion("Version unavailable");

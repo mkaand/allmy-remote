@@ -17,11 +17,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/mkaand/allmy-remote/internal/media"
 	"github.com/mkaand/allmy-remote/internal/telemetry"
+	"github.com/mkaand/allmy-remote/internal/terminal"
 )
 
 type State struct {
@@ -110,6 +112,7 @@ type message struct {
 	CorrelationID string            `json:"correlation_id,omitempty"`
 	Payload       *telemetry.Sample `json:"payload,omitempty"`
 	Offer         *media.Offer      `json:"offer,omitempty"`
+	TerminalOffer *terminal.Offer   `json:"terminal_offer,omitempty"`
 }
 
 func exchange(ctx context.Context, conn *websocket.Conn, kind string, sample *telemetry.Sample) error {
@@ -118,31 +121,43 @@ func exchange(ctx context.Context, conn *websocket.Conn, kind string, sample *te
 }
 
 func exchangeOffer(ctx context.Context, conn *websocket.Conn, kind string, sample *telemetry.Sample, negotiated bool) (*media.Offer, error) {
+	ack, err := exchangeInteractive(ctx, conn, kind, sample, negotiated, false)
+	return ack.Offer, err
+}
+
+func exchangeInteractive(ctx context.Context, conn *websocket.Conn, kind string, sample *telemetry.Sample, mediaNegotiated, terminalNegotiated bool) (message, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return nil, errors.New("message ID unavailable")
+		return message{}, errors.New("message ID unavailable")
 	}
 	id := base64.RawURLEncoding.EncodeToString(raw[:])
 	body, _ := json.Marshal(message{Version: 1, Type: kind, ID: id, Payload: sample})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
-		return nil, errors.New("channel write failed")
+		return message{}, errors.New("channel write failed")
 	}
 	typ, data, err := conn.Read(ctx)
 	if err != nil || typ != websocket.MessageText {
-		return nil, errors.New("channel acknowledgement missing")
+		return message{}, errors.New("channel acknowledgement missing")
 	}
 	var ack message
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&ack) != nil || dec.Decode(new(any)) != io.EOF || ack.Version != 1 || ack.Type != kind+"_ack" || ack.ID != id || ack.CorrelationID != id || ack.Payload != nil {
-		return nil, errors.New("invalid channel acknowledgement")
+		return message{}, errors.New("invalid channel acknowledgement")
 	}
-	if ack.Offer != nil && (!negotiated || kind != "heartbeat" || !token(ack.Offer.Session, 32) || !token(ack.Offer.ConnectionKey, 32)) {
-		return nil, errors.New("invalid media offer")
+	if ack.Offer != nil && (!mediaNegotiated || kind != "heartbeat" || !token(ack.Offer.Session, 32) || !token(ack.Offer.ConnectionKey, 32)) {
+		return message{}, errors.New("invalid media offer")
 	}
-	return ack.Offer, nil
+	if ack.TerminalOffer != nil {
+		o := ack.TerminalOffer
+		if !terminalNegotiated || kind != "heartbeat" || ack.Offer != nil ||
+			!o.Mode.StandardOnly() || !token(o.Session, 32) || !token(o.ConnectionKey, 32) || !token(o.SessionSecret, terminal.SecretSize) {
+			return message{}, errors.New("invalid terminal offer")
+		}
+	}
+	return ack, nil
 }
 
 func session(ctx context.Context, s State, base *http.Client, online func(), collect func() telemetry.Metrics) error {
@@ -150,6 +165,10 @@ func session(ctx context.Context, s State, base *http.Client, online func(), col
 }
 
 func sessionMedia(ctx context.Context, s State, base *http.Client, online func(), collect func() telemetry.Metrics, handle ViewHandler) error {
+	return sessionInteractive(ctx, s, base, online, collect, handle, nil)
+}
+
+func sessionInteractive(ctx context.Context, s State, base *http.Client, online func(), collect func() telemetry.Metrics, handle ViewHandler, handleTerminal TerminalHandler) error {
 	headers := http.Header{"Authorization": {"Bearer " + s.Credential}}
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	var localIP string
@@ -172,6 +191,13 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 		}
 		protocols = append(mediaProtocols, protocols...)
 	}
+	if handleTerminal != nil {
+		terminalProtocols := []string{terminal.ControlProtocol}
+		if handle != nil {
+			terminalProtocols = append([]string{terminal.CombinedControlProtocol}, terminalProtocols...)
+		}
+		protocols = append(terminalProtocols, protocols...)
+	}
 	conn, response, err := websocket.Dial(dialCtx, "wss"+strings.TrimPrefix(s.Origin, "https")+"/api/v1/device/channel", &websocket.DialOptions{
 		HTTPClient: client(base), HTTPHeader: headers, Subprotocols: protocols,
 	})
@@ -188,10 +214,12 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 		return err
 	}
 	online()
-	automatic := conn.Subprotocol() == media.AutomaticControlProtocol
+	combined := conn.Subprotocol() == terminal.CombinedControlProtocol
+	terminalNegotiated := handleTerminal != nil && (combined || conn.Subprotocol() == terminal.ControlProtocol)
+	automatic := combined || conn.Subprotocol() == media.AutomaticControlProtocol
 	secureControl := automatic || conn.Subprotocol() == media.SecureControlProtocol
 	mediaNegotiated := handle != nil && (secureControl || (media.IsolatedOrigin(s.Origin) && conn.Subprotocol() == media.ControlProtocol))
-	negotiated := collect != nil && (conn.Subprotocol() == telemetry.Protocol || mediaNegotiated)
+	negotiated := collect != nil && (conn.Subprotocol() == telemetry.Protocol || mediaNegotiated || terminalNegotiated)
 	controlCtx, cancelControl := context.WithCancel(ctx)
 	var remoteWorkers sync.WaitGroup
 	defer func() {
@@ -216,11 +244,11 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 				ipMu.Unlock()
 				sample = &telemetry.Sample{Metrics: collect(), InternalIP: address}
 			}
-			offer, err := exchangeOffer(ctx, conn, "heartbeat", sample, mediaNegotiated)
+			ack, err := exchangeInteractive(ctx, conn, "heartbeat", sample, mediaNegotiated, terminalNegotiated)
 			if err != nil {
 				return err
 			}
-			if offer != nil {
+			if offer := ack.Offer; offer != nil {
 				if (automatic && !token(offer.SessionSecret, 16)) || (!automatic && offer.SessionSecret != "") {
 					return errors.New("invalid automatic media offer")
 				}
@@ -240,8 +268,31 @@ func sessionMedia(ctx context.Context, s State, base *http.Client, online func()
 						}
 					}()
 				default:
-					// The server must not issue a second concurrent offer.
-					return errors.New("overlapping media offer")
+					// Older media-only callers retain their existing behavior.
+					// An interactive worker may still be draining a terminal.
+					if handleTerminal == nil {
+						return errors.New("overlapping media offer")
+					}
+					ViewRequest{state: s, offer: *offer, client: base}.stop(controlCtx)
+				}
+			}
+			if offer := ack.TerminalOffer; offer != nil {
+				request := TerminalRequest{state: s, offer: *offer, client: base, used: new(atomic.Bool)}
+				select {
+				case busy <- struct{}{}:
+					remoteWorkers.Add(1)
+					go func() {
+						defer remoteWorkers.Done()
+						defer func() { <-busy }()
+						handleTerminal(controlCtx, request)
+						if controlCtx.Err() == nil {
+							request.stop(controlCtx)
+						}
+					}()
+				default:
+					// A closing desktop or terminal still owns the worker.
+					// Deny the new offer without killing the existing session.
+					request.stop(controlCtx)
 				}
 			}
 		}
@@ -281,17 +332,28 @@ func runWithRetry(ctx context.Context, s State, base *http.Client, report func(s
 }
 
 func runWithRetryMedia(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, wait func(context.Context, time.Duration) bool, handle ViewHandler) error {
+	return runWithRetryInteractive(ctx, s, base, report, collect, wait, handle, nil)
+}
+
+// RunWithInteractive advertises terminal only when an explicitly enabled
+// native caller supplies a terminal handler. Changing the opt-in must cancel
+// the old control connection and start a new one with the new capability.
+func RunWithInteractive(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, view ViewHandler, terminalHandler TerminalHandler) error {
+	return runWithRetryInteractive(ctx, s, base, report, collect, waitRetry, view, terminalHandler)
+}
+
+func runWithRetryInteractive(ctx context.Context, s State, base *http.Client, report func(string), collect func() telemetry.Metrics, wait func(context.Context, time.Duration) bool, handle ViewHandler, handleTerminal TerminalHandler) error {
 	if !s.Valid() {
 		return errors.New("invalid saved enrollment")
 	}
 	delay := time.Second
 	deniedDelay := time.Minute
 	for ctx.Err() == nil {
-		err := sessionMedia(ctx, s, base, func() {
+		err := sessionInteractive(ctx, s, base, func() {
 			delay = time.Second
 			deniedDelay = time.Minute
 			report("Connected; heartbeat only.")
-		}, collect, handle)
+		}, collect, handle, handleTerminal)
 		if ctx.Err() != nil {
 			break
 		}
